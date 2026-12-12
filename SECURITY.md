@@ -8,7 +8,8 @@ Security fixes are released for the latest minor version.
 
 | Version | Supported |
 |---|---|
-| 4.x | ✅ |
+| 5.x | ✅ |
+| 4.x | ❌ |
 | 3.x | ❌ |
 | older | ❌ |
 
