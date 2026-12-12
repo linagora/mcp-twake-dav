@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { z } from 'zod';
+import { CALENDAR_GROUPS, isCalendarGroup } from '../caldav/access.js';
 
 /**
  * Zod schema for environment variables
@@ -60,6 +61,8 @@ export const envSchema = z.object({
   DAV_RECURRING_WRITES: z.enum(['true', 'false']).default('true'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   DAV_DEFAULT_CALENDAR: z.string().optional(),
+  // 'mine' = the tools that read see only the user's own calendars; the tools that write are unchanged
+  DAV_CALENDARS: z.enum(['mine', 'all']).default('all'),
   DAV_DEFAULT_ADDRESSBOOK: z.string().optional(),
   USER_TIMEZONE: z.string().optional(),
   // elicit = the server asks the user to approve every write (MCP elicitation); client = the MCP client confirms
@@ -67,6 +70,15 @@ export const envSchema = z.object({
   DAV_APPROVAL_TIMEOUT_MS: z.coerce.number().int().positive().default(600000),
   USER_LANGUAGE: z.string().optional(),
 }).superRefine((data, ctx) => {
+  // a default group that takes in calendars of others would make every query without a calendar fail
+  const defaultCalendar = data.DAV_DEFAULT_CALENDAR?.trim() ?? '';
+  if (data.DAV_CALENDARS === 'mine' && isCalendarGroup(defaultCalendar) && CALENDAR_GROUPS[defaultCalendar.toLowerCase()].some((group) => group !== 'mine')) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DAV_DEFAULT_CALENDAR'],
+      message: `DAV_DEFAULT_CALENDAR=${defaultCalendar} takes in calendars that are not yours, which DAV_CALENDARS=mine does not read: set it to one of your calendars, to "mine" or to "all", or leave it out`,
+    });
+  }
   if (data.DAV_AUTH_METHOD === 'basic') {
     if (!data.DAV_USERNAME) {
       ctx.addIssue({

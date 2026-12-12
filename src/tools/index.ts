@@ -36,6 +36,9 @@ import { registerRemoveAlarmTool } from './calendar/remove-alarm.js';
 import { registerListInvitationsTool } from './calendar/list-invitations.js';
 import { registerRespondInvitationTool } from './calendar/respond-invitation.js';
 
+/** What list_calendars says a query reads when it names no calendar: its calendar parameter gives the rule */
+const DEFAULT_CALENDAR_HINT = 'Without a calendar, or with "all", a query reads the default calendar that its calendar parameter describes.';
+
 /**
  * Extract a display name from a collection (calendar or address book)
  * Falls back to the last meaningful path segment of the URL if displayName is empty.
@@ -140,7 +143,9 @@ export function registerAllTools(
   // Register list_calendars tool inline (CAL-05)
   server.tool(
     'list_calendars',
-    'List the calendars of the account, grouped by access: your own, shared with write access, and the ones you may only read.',
+    calendarService.ownCalendarsOnly
+      ? 'List your calendars.'
+      : 'List the calendars of the account, grouped by access: your own, shared with write access, and the ones you may only read.',
     {},
     {
       readOnlyHint: true,
@@ -166,6 +171,21 @@ export function registerAllTools(
           };
         }
 
+        const render = (list: DAVCalendar[]) =>
+          list
+            .map((cal) => {
+              const displayName = getCollectionDisplayName(cal);
+              return `${displayName}\n  URL: ${cal.url}`;
+            })
+            .join('\n\n');
+
+        // DAV_CALENDARS=mine: the tools that read see only the user's own calendars, so there is no group to offer
+        if (calendarService.ownCalendarsOnly) {
+          const own = await calendarService.readableCalendars();
+          logger.info({ count: own.length }, 'Own calendars listed');
+          return { content: [{ type: 'text' as const, text: `Your calendars (${own.length}):\n\n${render(own)}\n\n${DEFAULT_CALENDAR_HINT}` }] };
+        }
+
         // Group the calendars by what the account may do with them. A calendar whose
         // rights the server does not tell stays in its own section, listed as before.
         const groups: Record<CalendarAccess, DAVCalendar[]> = { mine: [], write: [], read: [] };
@@ -174,14 +194,6 @@ export function registerAllTools(
           const access = calendarService.calendarAccess(calendar);
           (access ? groups[access] : unknown).push(calendar);
         }
-
-        const render = (list: DAVCalendar[]) =>
-          list
-            .map((cal) => {
-              const displayName = getCollectionDisplayName(cal);
-              return `${displayName}\n  URL: ${cal.url}`;
-            })
-            .join('\n\n');
 
         const sections: string[] = [];
         if (unknown.length === calendars.length) {
@@ -198,7 +210,7 @@ export function registerAllTools(
           if (groups.write.length > 0) sections.push(`Shared with write access (${groups.write.length}):\n\n${render(groups.write)}`);
           if (groups.read.length > 0) sections.push(`Read-only (${groups.read.length}):\n\n${render(groups.read)}`);
           if (unknown.length > 0) sections.push(`Access rights unknown (${unknown.length}):\n\n${render(unknown)}`);
-          sections.push('Use calendar: "mine", "writable" (yours and the ones shared with write access), "shared-write" or "read-only" to query one group. Without a calendar, or with "all", a query reads the default calendar that its calendar parameter describes. For every calendar, ask "writable" and "read-only".');
+          sections.push(`Use calendar: "mine", "writable" (yours and the ones shared with write access), "shared-write" or "read-only" to query one group. ${DEFAULT_CALENDAR_HINT} For every calendar, ask "writable" and "read-only".`);
         }
 
         const result = sections.join('\n\n');

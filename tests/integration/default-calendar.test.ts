@@ -1,7 +1,8 @@
 /**
  * The calendars a query reads when the model names none, or says "all": the user's main
  * calendar, as the server names it (RFC 6638 schedule-default-calendar-URL), rather than
- * every calendar the account sees, colleagues' included.
+ * every calendar the account sees, colleagues' included. With DAV_CALENDARS=mine, the
+ * tools that read see only the user's own calendars, whatever the model asks.
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
@@ -24,18 +25,29 @@ const event = (uid: string, summary: string) =>
 const CALENDARS = ['Agenda', 'Holidays', 'Colleague', 'Team'];
 const DAY = '2026-11-13 to 2026-11-14';
 const QUERY_TOOLS = ['get_events_in_range', 'get_next_event', 'get_todays_schedule', 'search_events', 'check_availability'];
+/** A call of each query tool, without a calendar */
+const QUERY_CALLS: Array<[string, Record<string, unknown>]> = [
+  ['get_events_in_range', { when: DAY }],
+  ['get_next_event', {}],
+  ['get_todays_schedule', {}],
+  ['search_events', { query: 'Event' }],
+  ['check_availability', { start: '2026-11-13T09:00:00Z', end: '2026-11-13T18:00:00Z' }],
+];
 
 /** The calendar a request goes to */
 const calendarOf = (url: string) => CALENDARS.find((c) => url.includes(`/${c}/`));
 
-/** A server with those calendars, and a client of the MCP server over it, with no default configured unless `configured` */
-function server(options: FakeDavOptions, configured?: string) {
+/**
+ * A server with those calendars, and a client of the MCP server over it, with no default configured unless `configured`,
+ * and every calendar readable unless `calendars` is "mine" (DAV_CALENDARS)
+ */
+function server(options: FakeDavOptions, configured?: string, calendars?: Config['DAV_CALENDARS']) {
   const s = { dav: undefined as unknown as FakeDav, client: undefined as unknown as Client };
 
   beforeAll(async () => {
     s.dav = await startFakeDav(CALENDARS, { sharedWithWrite: ['Colleague'], shareAccess: { Team: 'read' }, ...options });
     // an e-mail address, which list_invitations matches the attendees against
-    const config = { DAV_URL: s.dav.url, DAV_AUTH_METHOD: 'basic', DAV_USERNAME: 'u', DAV_PASSWORD: 'p', DAV_ORGANIZER_EMAIL: 'u@example.com', DAV_DEFAULT_CALENDAR: configured } as Config;
+    const config = { DAV_URL: s.dav.url, DAV_AUTH_METHOD: 'basic', DAV_USERNAME: 'u', DAV_PASSWORD: 'p', DAV_ORGANIZER_EMAIL: 'u@example.com', DAV_DEFAULT_CALENDAR: configured, DAV_CALENDARS: calendars } as Config;
     const clients = await createDualClients(config, logger);
     // as index.ts does: the configured default as it is, "all" included
     const mcp = createServer(new CalendarService(clients.caldav, logger, config), new AddressBookService(clients.carddav, logger), logger, configured);
@@ -140,14 +152,7 @@ describe('a server that names the main calendar on the principal', () => {
   });
 
   it('makes the five query tools read only that calendar', async () => {
-    const calls: Array<[string, Record<string, unknown>]> = [
-      ['get_events_in_range', { when: DAY }],
-      ['get_next_event', {}],
-      ['get_todays_schedule', {}],
-      ['search_events', { query: 'Event' }],
-      ['check_availability', { start: '2026-11-13T09:00:00Z', end: '2026-11-13T18:00:00Z' }],
-    ];
-    for (const [tool, args] of calls) {
+    for (const [tool, args] of QUERY_CALLS) {
       dav.clear();
       await dav.call(tool, args);
       expect(dav.reported().length, tool).toBeGreaterThan(0);
@@ -302,5 +307,187 @@ describe('a server that fails to say which calendar is the main one', () => {
   it('reads every calendar, as before, rather than failing', async () => {
     const every = [...CALENDARS];
     expect(await readsWithoutACalendar(dav)).toEqual([every, every]);
+  });
+});
+
+/** The groups of calendars, which a server that reads only your calendars no longer offers */
+const GROUPS = /writable|shared-write|read-only/i;
+
+/** Why a server that reads only your calendars refuses one, or a group */
+const notYours = (calendar: string) =>
+  `"${calendar}" is not among the calendars list_calendars gives as yours, and this server reads only those (DAV_CALENDARS=mine)`;
+const GROUP_NOT_YOURS = 'This group takes in calendars that list_calendars does not give as yours, and this server reads only those (DAV_CALENDARS=mine)';
+
+describe('DAV_CALENDARS=mine', () => {
+  const dav = server({ defaultCalendar: 'Agenda' }, undefined, 'mine');
+
+  it('lists only your calendars, and no group', async () => {
+    const listing = await dav.call('list_calendars');
+    expect(CALENDARS.filter((c) => listing.includes(c))).toEqual(['Agenda', 'Holidays']);
+    expect(listing).not.toMatch(GROUPS);
+    expect(listing).toContain('the default calendar that its calendar parameter describes');
+  });
+
+  it('refuses a calendar shared with you in every query tool, saying why, without reading it', async () => {
+    for (const [tool, args] of QUERY_CALLS) {
+      for (const calendar of ['Colleague', 'Team']) {
+        dav.clear();
+        expect(await dav.call(tool, { ...args, calendar }), `${tool} ${calendar}`).toContain(notYours(calendar));
+        expect(dav.reported(), `${tool} ${calendar}`).toEqual([]);
+      }
+    }
+  });
+
+  it('still reads one of your calendars by its name', async () => {
+    const text = await dav.call('get_events_in_range', { when: DAY, calendar: 'Holidays' });
+    expect(CALENDARS.filter((c) => text.includes(`Event of ${c}`))).toEqual(['Holidays']);
+  });
+
+  it('refuses the groups that take in calendars shared with you, saying why, without reading them', async () => {
+    for (const calendar of ['writable', 'shared-write', 'read-only', 'readonly']) {
+      dav.clear();
+      const text = await dav.call('get_events_in_range', { when: DAY, calendar });
+      expect(text, calendar).toContain(GROUP_NOT_YOURS);
+      expect(dav.reported(), calendar).toEqual([]);
+    }
+    const mine = await dav.call('get_events_in_range', { when: DAY, calendar: 'mine' });
+    expect(CALENDARS.filter((c) => mine.includes(`Event of ${c}`))).toEqual(['Agenda', 'Holidays']);
+  });
+
+  it('tells the model of your calendars only, with no group', async () => {
+    for (const tool of QUERY_TOOLS) {
+      const param = await dav.calendarParam(tool);
+      expect(param, tool).toContain('One of your calendars, by name.');
+      expect(param, tool).toContain('Defaults to your main calendar, as the server names it; to all your calendars when it names none.');
+      expect(param, tool).not.toMatch(/group|"mine"|writable|read-only/i);
+      expect(await dav.description(tool), tool).not.toMatch(/group/i);
+    }
+    expect(await dav.description('list_calendars')).toBe('List your calendars.');
+  });
+
+  it('looks for invitations in your calendars only, and refuses the others, saying why', async () => {
+    for (const args of [{}, { calendar: 'all' }]) {
+      dav.clear();
+      await dav.call('list_invitations', args);
+      expect(new Set(dav.reported().map(calendarOf))).toEqual(new Set(['Agenda', 'Holidays']));
+    }
+    expect(await dav.calendarParam('list_invitations')).toContain('otherwise all your calendars');
+    dav.clear();
+    expect(await dav.call('list_invitations', { calendar: 'Colleague' })).toContain(notYours('Colleague'));
+    expect(await dav.call('list_invitations', { calendar: 'writable' })).toContain(GROUP_NOT_YOURS);
+    expect(dav.reported()).toEqual([]);
+  });
+
+  it('leaves the tools that write as they were: they still reach the calendars shared with you', async () => {
+    dav.clear();
+    expect(await dav.call('update_event', { uid: 'nowhere', calendar: 'all', title: 'Moved' })).toMatch(/not found/i);
+    expect(new Set(dav.reported().map(calendarOf))).toEqual(new Set(CALENDARS));
+    // the calendar is accepted: what stops this client is that it cannot be asked for approval
+    const created = await dav.call('create_event', { title: 'Review', start: '2026-11-13T09:00:00Z', end: '2026-11-13T10:00:00Z', calendar: 'Colleague' });
+    expect(created).toContain('cannot ask the user for approval');
+  });
+});
+
+describe('DAV_CALENDARS=mine, on a server that does not publish access rights', () => {
+  const dav = server({ defaultCalendar: 'Agenda', withoutAccessRights: true }, undefined, 'mine');
+
+  it('reads nothing, saying why, rather than calendars that may not be yours', async () => {
+    const why = 'This server does not publish the access rights of its calendars, so yours cannot be told from the others (DAV_CALENDARS=mine)';
+    expect(await dav.call('list_calendars')).toContain(why);
+    for (const args of [{}, { calendar: 'Agenda' }, { calendar: 'mine' }]) {
+      dav.clear();
+      expect(await dav.call('get_events_in_range', { when: DAY, ...args })).toContain(why);
+      expect(dav.reported()).toEqual([]);
+    }
+    for (const args of [{}, { calendar: 'mine' }]) expect(await dav.call('list_invitations', args)).toContain(why);
+    expect(dav.reported()).toEqual([]);
+  });
+});
+
+describe('DAV_CALENDARS=mine, on a server that fails once to give the access rights', () => {
+  const dav = server({ defaultCalendar: 'Agenda' }, undefined, 'mine');
+
+  it('says they could not be read just now, and asks for them again at the next query', async () => {
+    dav.fail((req) => req.method === 'PROPFIND' && req.body.includes('share-access'), 500, 1);
+    expect(await dav.call('get_events_in_range', { when: DAY, calendar: 'Agenda' })).toContain(
+      'The access rights of the calendars could not be read just now, so yours cannot be told from the others (DAV_CALENDARS=mine)'
+    );
+    const text = await dav.call('get_events_in_range', { when: DAY, calendar: 'Agenda' });
+    expect(CALENDARS.filter((c) => text.includes(`Event of ${c}`))).toEqual(['Agenda']);
+  });
+});
+
+describe('DAV_CALENDARS=mine, with a calendar you own but may only read', () => {
+  const dav = server({ defaultCalendar: 'Agenda', readOnly: ['Holidays'] }, undefined, 'mine');
+
+  it('leaves it out, as list_calendars does not give it as yours: some servers cannot tell it from one shared read-only', async () => {
+    const listing = await dav.call('list_calendars');
+    expect(CALENDARS.filter((c) => listing.includes(c))).toEqual(['Agenda']);
+    expect(await dav.call('get_events_in_range', { when: DAY, calendar: 'Holidays' })).toContain(notYours('Holidays'));
+  });
+});
+
+describe('DAV_CALENDARS=mine, on an account where no calendar is shared read-only', () => {
+  const dav = server({ defaultCalendar: 'Agenda', shareAccess: {} }, undefined, 'mine');
+
+  it('refuses the group "read-only" all the same, in every tool that reads', async () => {
+    expect(await dav.call('get_events_in_range', { when: DAY, calendar: 'read-only' })).toContain(GROUP_NOT_YOURS);
+    expect(await dav.call('list_invitations', { calendar: 'read-only' })).toContain(GROUP_NOT_YOURS);
+  });
+});
+
+describe('DAV_CALENDARS=mine, with DAV_DEFAULT_CALENDAR=mine', () => {
+  const dav = server({ defaultCalendar: 'Agenda' }, 'mine', 'mine');
+
+  it('reads all your calendars, and tells the model so without naming a group', async () => {
+    const yours = ['Agenda', 'Holidays'];
+    expect(await readsWithoutACalendar(dav)).toEqual([yours, yours]);
+    for (const tool of QUERY_TOOLS) {
+      const param = await dav.calendarParam(tool);
+      expect(param, tool).toContain('Defaults to all your calendars.');
+      expect(param, tool).not.toMatch(/group|"mine"/i);
+    }
+  });
+});
+
+describe('DAV_CALENDARS=mine, with a calendar shared with you as DAV_DEFAULT_CALENDAR', () => {
+  const dav = server({ defaultCalendar: 'Agenda' }, 'Colleague', 'mine');
+
+  it('refuses it, saying why, without reading it', async () => {
+    const text = await dav.call('get_events_in_range', { when: DAY });
+    expect(text).toContain(notYours('Colleague'));
+    expect(dav.reported()).toEqual([]);
+  });
+});
+
+describe('DAV_CALENDARS=mine, where a query without a calendar would read every calendar', () => {
+  const yours = ['Agenda', 'Holidays'];
+
+  describe('set by DAV_DEFAULT_CALENDAR=all', () => {
+    const dav = server({ defaultCalendar: 'Agenda' }, 'all', 'mine');
+
+    it('reads all your calendars, and only them', async () => {
+      expect(await readsWithoutACalendar(dav)).toEqual([yours, yours]);
+    });
+
+    it('tells the model so', async () => {
+      for (const tool of QUERY_TOOLS) expect(await dav.calendarParam(tool), tool).toContain('Defaults to all your calendars.');
+    });
+  });
+
+  describe('on a server that names no main calendar', () => {
+    const dav = server({}, undefined, 'mine');
+
+    it('reads all your calendars, and only them', async () => {
+      expect(await readsWithoutACalendar(dav)).toEqual([yours, yours]);
+    });
+  });
+
+  describe('on a server that names a calendar shared with you as the main one', () => {
+    const dav = server({ defaultCalendar: 'Colleague' }, undefined, 'mine');
+
+    it('reads all your calendars, and only them', async () => {
+      expect(await readsWithoutACalendar(dav)).toEqual([yours, yours]);
+    });
   });
 });

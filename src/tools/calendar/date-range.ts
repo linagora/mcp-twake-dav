@@ -43,7 +43,7 @@ export function registerDateRangeTool(
     {
       when: z.string().describe('Date range expression: \'this week\', \'next month\', \'tomorrow\', \'January 15 to January 20\', etc.'),
       ...paginationParams,
-      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar)),
+      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar, calendarService.ownCalendarsOnly)),
     },
     {
       readOnlyHint: true,

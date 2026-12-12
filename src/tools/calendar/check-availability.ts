@@ -111,7 +111,7 @@ export function registerCheckAvailabilityTool(
       all_day_busy: z.boolean().optional().describe(
         'Count all-day events as busy for their whole days (default false: they are listed apart).'
       ),
-      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar)),
+      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar, calendarService.ownCalendarsOnly)),
     },
     {
       readOnlyHint: true,
