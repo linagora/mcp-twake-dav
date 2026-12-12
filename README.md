@@ -39,7 +39,7 @@ Used together, they let one assistant prepare a meeting from the invitation, the
 - **Scheduling in natural language**: "Book a project review on Tuesday at 10 with Pierre and Marie" (dates like "next Monday" or "in two weeks" are understood).
 - **Reminders and invitations**: add or remove reminders, list pending invitations and answer them.
 - **Contacts**: find an email address or a phone number, create and update contact cards.
-- **Your calendars, not your colleagues'**: `list_calendars` groups the calendars by access rights (yours, shared with write access, read-only) and the query tools take a group, so an assistant can read only the calendars you own with `calendar: "mine"`, or by default with `DAV_DEFAULT_CALENDAR=mine` (see [Your calendars and the ones shared with you](#your-calendars-and-the-ones-shared-with-you)).
+- **Your calendars, not your colleagues'**: without a calendar name, the query tools read your main calendar, the one the server names as yours. `list_calendars` groups the calendars by access rights (yours, shared with write access, read-only) and the query tools take a group, so an assistant can read every calendar you own with `calendar: "mine"`, or by default with `DAV_DEFAULT_CALENDAR=mine` (see [Your calendars and the ones shared with you](#your-calendars-and-the-ones-shared-with-you)).
 - **One approval for a series of writes**: before several writes (several events, several contacts), the assistant can ask you once for the exact list with `approve_batch`. Each listed call then runs without another question, once, within 15 minutes, in the session that approved it; anything else, or anything changed since, asks as usual (see [Approving a series of writes at once](#approving-a-series-of-writes-at-once)).
 - **From the command line**: `npx mcp-twake-dav call <tool>` and `npx mcp-twake-dav tools` run every tool from a terminal or a script, with the server's configuration. A write you type in a terminal is approved without a question (`--i` asks first); a write started by an agent is refused, since agents write through their MCP tools, which ask you; without a terminal (cron), a write needs `--yes --as <name>`, for a name you allowed once in a terminal (see [From the command line](#from-the-command-line)).
 - **Sovereignty**: the server runs next to your assistant and talks directly to your calendar server. Pair it with a self-hosted or European AI model to keep the whole chain under your control.
@@ -134,7 +134,7 @@ The server is configured through environment variables, usually set in your MCP 
 
 | Variable | Description | Default |
 |---|---|---|
-| `DAV_DEFAULT_CALENDAR` | Calendar used when the assistant does not name one; a group of calendars works too (see [Your calendars and the ones shared with you](#your-calendars-and-the-ones-shared-with-you)) | all calendars |
+| `DAV_DEFAULT_CALENDAR` | Calendar used when the assistant does not name one; a group of calendars works too, and `all` reads every calendar (see [Your calendars and the ones shared with you](#your-calendars-and-the-ones-shared-with-you)) | your main calendar, as the server names it; all calendars when it names none |
 | `DAV_DEFAULT_ADDRESSBOOK` | Address book used by default | all address books |
 | `DAV_ORGANIZER_EMAIL` / `DAV_ORGANIZER_NAME` | Organizer written in events that have attendees; your address as an attendee for `list_invitations` and `respond_to_invitation` (required with an SSO token) | none |
 | `DAV_RECURRING_WRITES` | `false` = `update_event` / `delete_event` refuse recurring series and occurrences | `true` |
@@ -199,7 +199,7 @@ get_todays_schedule(calendar: "shared-write") # somebody else's calendars shared
 get_todays_schedule(calendar: "read-only")    # where you may only read: shared read-only, or your own
 ```
 
-A group can also be the default calendar (`DAV_DEFAULT_CALENDAR=mine`): an assistant then reads the calendars you own unless it names another calendar. `calendar: "all"` follows that default — an assistant sends "all" on its own, and a user who configured a default did not ask for every calendar — and `DAV_DEFAULT_CALENDAR=all` means no default at all, every calendar being read only when none is configured. A name still targets one calendar — a calendar that really is called `mine` keeps its own name.
+Without `DAV_DEFAULT_CALENDAR`, a query that names no calendar reads your main calendar: the one the server names as yours (RFC 6638 `schedule-default-calendar-URL`, which Twake Calendar, Nextcloud and other SabreDAV servers give), or every calendar when the server names none. A group can also be the default calendar (`DAV_DEFAULT_CALENDAR=mine`): an assistant then reads the calendars you own unless it names another calendar. `calendar: "all"` follows the default, configured or your main calendar — an assistant sends "all" on its own, and asking for your agenda is not asking for every calendar — so every calendar takes two groups, `"writable"` and `"read-only"`. `DAV_DEFAULT_CALENDAR=all` reads every calendar by default, as the query tools did before they read your main calendar. A name still targets one calendar — a calendar that really is called `mine` keeps its own name.
 
 `create_event` needs a calendar name when the default is a group, since creating an event in several calendars at once has no meaning. The tools that find an event by UID — `update_event`, `delete_event`, `add_alarm`, `remove_alarm` — search the calendars of that group.
 
@@ -211,7 +211,7 @@ The rights come from three properties:
 
 A subscription — a colleague's public calendar you subscribed to, which Twake Calendar lists as a calendar with the resource type `cs:subscribed` and you as its owner — is never in `mine`: it goes to `shared-write` when you may write to it, to `read-only` otherwise.
 
-A server that publishes none of them gets the plain list, and asking for a group then says so instead of answering "No calendar with…": name a calendar, or use `"all"`. Calendars whose rights the server gives for some of them only are listed apart, under *Access rights unknown*.
+A server that publishes none of them gets the plain list, and asking for a group then says so instead of answering "No calendar with…": name a calendar. There, `"all"` still reads the default calendar, your main calendar when the server names one: to read every calendar, name them one by one, or set `DAV_DEFAULT_CALENDAR=all`. Calendars whose rights the server gives for some of them only are listed apart, under *Access rights unknown*.
 
 ## Use it with your assistant
 

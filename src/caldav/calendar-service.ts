@@ -14,7 +14,7 @@ import type { DAVClientType } from './client.js';
 import type { Config } from '../config/schema.js';
 import { CollectionCache } from './cache.js';
 import { withRetry } from './retry.js';
-import { discoverCalendars, discoverSchedulingInbox } from './discovery.js';
+import { discoverCalendars, discoverMainCalendarUrl, discoverSchedulingInbox } from './discovery.js';
 import { CALENDAR_GROUPS, calendarKey, discoverCalendarAccess, isAllCalendars, isCalendarGroup, type CalendarAccess, type CalendarSharing } from './access.js';
 import { randomUUID } from 'node:crypto';
 import { ConflictError, DavHttpError, isDavUnsupported } from '../errors.js';
@@ -61,6 +61,8 @@ export class CalendarService {
   private loading?: Promise<void>;
   private loaded = false;
   private schedulingInboxUrl: string | null | undefined = undefined;
+  /** the search for the main calendar, done once (see mainCalendar) */
+  private mainCalendarSearch?: Promise<DAVCalendar | undefined>;
 
   /**
    * Create a new CalendarService
@@ -607,6 +609,28 @@ export class CalendarService {
     if (wanted && !isAllCalendars(wanted)) return wanted;
     const configured = this.config.DAV_DEFAULT_CALENDAR?.trim() || undefined;
     return configured && !isAllCalendars(configured) ? configured : undefined;
+  }
+
+  /**
+   * The user's main calendar, as the server names it (see discoverMainCalendarUrl). Asked once.
+   *
+   * @returns the calendar, or undefined when the server names none
+   */
+  mainCalendar(): Promise<DAVCalendar | undefined> {
+    this.mainCalendarSearch ??= (async () => {
+      const calendars = await this.listCalendars();
+      const first = calendars[0];
+      if (!first) return undefined;
+      const named = await withRetry(() => discoverMainCalendarUrl(this.client, first.url, this.logger), this.logger);
+      return named ? calendars.find((calendar) => calendarKey(calendar.url) === calendarKey(named)) : undefined;
+    })().catch((err) => {
+      // not kept, as a failed discovery is not (see load()): the next query asks again.
+      // This one reads every calendar, as the queries did before the server was asked.
+      this.mainCalendarSearch = undefined;
+      this.logger.warn({ err }, 'The server did not say which calendar is the main one: this query reads every calendar');
+      return undefined;
+    });
+    return this.mainCalendarSearch;
   }
 
   /**

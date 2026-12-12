@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Logger } from 'pino';
 import type { CalendarService } from '../caldav/calendar-service.js';
-import type { CalendarAccess } from '../caldav/access.js';
+import { isAllCalendars, type CalendarAccess } from '../caldav/access.js';
 import type { DAVCalendar } from 'tsdav';
 import type { AddressBookService } from '../caldav/addressbook-service.js';
 import { setApprover } from '../approval.js';
@@ -107,6 +107,10 @@ export function registerAllTools(
     });
   }) as typeof server.tool;
 
+  // A default of "all" reads every calendar in the queries, and is no default at all for the writes:
+  // create_event needs one calendar, and the tools that find an event by UID search every calendar without one.
+  const writeDefault = defaultCalendar && !isAllCalendars(defaultCalendar) ? defaultCalendar : undefined;
+
   // Register calendar query tools (Phase 4)
   registerNextEventTool(server, calendarService, logger, defaultCalendar, userTimezone);
   registerTodaysScheduleTool(server, calendarService, logger, defaultCalendar, userTimezone);
@@ -118,16 +122,16 @@ export function registerAllTools(
   const organizer = config?.DAV_ORGANIZER_EMAIL
     ? { email: config.DAV_ORGANIZER_EMAIL, name: config.DAV_ORGANIZER_NAME }
     : undefined;
-  registerDeleteEventTool(server, calendarService, logger, defaultCalendar, recurringWrites);
-  registerCreateEventTool(server, calendarService, logger, defaultCalendar, userTimezone, organizer);
-  registerUpdateEventTool(server, calendarService, logger, defaultCalendar, recurringWrites);
+  registerDeleteEventTool(server, calendarService, logger, writeDefault, recurringWrites);
+  registerCreateEventTool(server, calendarService, logger, writeDefault, userTimezone, organizer);
+  registerUpdateEventTool(server, calendarService, logger, writeDefault, recurringWrites);
 
   // Register check_availability tool (Phase 11)
   registerCheckAvailabilityTool(server, calendarService, logger, defaultCalendar, userTimezone);
 
   // Register alarm tools (Phase 13)
-  registerAddAlarmTool(server, calendarService, logger, defaultCalendar);
-  registerRemoveAlarmTool(server, calendarService, logger, defaultCalendar);
+  registerAddAlarmTool(server, calendarService, logger, writeDefault);
+  registerRemoveAlarmTool(server, calendarService, logger, writeDefault);
 
   // Register invitation tools (Phase 16)
   registerListInvitationsTool(server, calendarService, logger, userTimezone);
@@ -194,7 +198,7 @@ export function registerAllTools(
           if (groups.write.length > 0) sections.push(`Shared with write access (${groups.write.length}):\n\n${render(groups.write)}`);
           if (groups.read.length > 0) sections.push(`Read-only (${groups.read.length}):\n\n${render(groups.read)}`);
           if (unknown.length > 0) sections.push(`Access rights unknown (${unknown.length}):\n\n${render(unknown)}`);
-          sections.push('Use calendar: "mine", "writable" (yours and the ones shared with write access), "shared-write" or "read-only" to query one group, "all" for every calendar (or for the default calendar, when one is set).');
+          sections.push('Use calendar: "mine", "writable" (yours and the ones shared with write access), "shared-write" or "read-only" to query one group. Without a calendar, or with "all", a query reads the default calendar that its calendar parameter describes. For every calendar, ask "writable" and "read-only".');
         }
 
         const result = sections.join('\n\n');

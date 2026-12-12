@@ -32,6 +32,10 @@ export interface FakeDavOptions {
   shareAccess?: Record<string, 'read' | 'read-write' | ''>;
   /** Calendars the account subscribed to: listed as calendars, owned by the subscriber (Twake Calendar) */
   subscribed?: string[];
+  /** The calendar the principal names as the user's default (RFC 6638 schedule-default-calendar-URL), as Twake Calendar does */
+  defaultCalendar?: string;
+  /** Where the server names it: on the principal (Twake, SabreDAV), or on the scheduling inbox as RFC 6638 writes it */
+  defaultCalendarOn?: 'principal' | 'inbox';
 }
 
 const PRINCIPAL = '<d:href>/principals/u1/</d:href>';
@@ -93,6 +97,13 @@ function discovery(req: DavRequest, calendars: string[], options: FakeDavOptions
   if (req.url === '/addressbooks/u1/') {
     const props = '<d:displayname>Contacts</d:displayname><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><cs:getctag>1</cs:getctag>';
     return { status: 207, body: multistatus(propResponse('/addressbooks/u1/contacts/', props)), headers: XML };
+  }
+  // the principal gives its scheduling inbox too, asked alone or with the default calendar
+  if (options.defaultCalendar && (prop('schedule-default-calendar-URL') || prop('schedule-inbox-URL'))) {
+    const where = options.defaultCalendarOn === 'inbox' ? '/calendars/u1/inbox/' : '/principals/u1/';
+    const named = req.url === where && prop('schedule-default-calendar-URL') ? `<c:schedule-default-calendar-URL><d:href>/calendars/u1/${options.defaultCalendar}/</d:href></c:schedule-default-calendar-URL>` : '';
+    const inbox = req.url === '/principals/u1/' && prop('schedule-inbox-URL') ? '<c:schedule-inbox-URL><d:href>/calendars/u1/inbox/</d:href></c:schedule-inbox-URL>' : '';
+    return { status: 207, body: multistatus(propResponse(req.url, named + inbox)), headers: XML };
   }
   if (prop('supported-report-set')) {
     const reports = '<d:supported-report-set><d:supported-report><d:report><c:calendar-query/></d:report></d:supported-report><d:supported-report><d:report><c:calendar-multiget/></d:report></d:supported-report></d:supported-report-set>';
