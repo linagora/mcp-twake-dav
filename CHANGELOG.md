@@ -4,6 +4,8 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+## [5.1.0] - 2026-12-13
+
 ### Added
 
 - `DAV_CALENDARS=mine` keeps the tools that read to the user's own calendars, the ones `list_calendars` puts under *My calendars*: owned and writable, so neither a calendar the user owns but may only read nor one whose rights are unknown. `list_calendars` lists them alone; `get_todays_schedule`, `get_events_in_range`, `get_next_event`, `search_events`, `check_availability` and `list_invitations` read nothing else, and refuse another calendar, or a group that takes one in (`writable`, `shared-write`, `read-only`), with an error that says why. Where a query without a calendar read every calendar (`DAV_DEFAULT_CALENDAR=all`, a server that names no main calendar, or a main calendar that is not the user's), it reads all the user's calendars, as the group `mine` does. `DAV_DEFAULT_CALENDAR=writable`, `shared-write` or `read-only` stops the server at start. A server that publishes no access rights cannot tell the user's calendars from the others: every read is refused there; rights that fail to come are asked for again at the next read. The tools that write are unchanged. The descriptions of the tools that read no longer mention the groups: the 21 tool definitions take 24.6 KB instead of 26.6, and those of the seven tools that read 8.9 KB instead of 10.9. The default, `all`, changes nothing, the tool definitions included.
