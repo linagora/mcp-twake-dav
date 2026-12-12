@@ -73,6 +73,7 @@ export async function discoverAddressBooks(client: DAVClientType, logger: Logger
  * @param principalUrl - User's principal URL (e.g., "/principals/users/user@example.com/")
  * @param logger - Logger instance for info/debug/error messages
  * @returns Scheduling inbox URL or null if not supported
+ * @throws any other failure of the PROPFIND, a cancelled call included, so that the caller can retry it
  */
 export async function discoverSchedulingInbox(
   client: DAVClientType,
@@ -80,18 +81,7 @@ export async function discoverSchedulingInbox(
   logger: Logger
 ): Promise<string | null> {
   try {
-    // the properties themselves: tsdav wraps them in <propfind><prop>…</prop></propfind>
-    const response = await client.propfind({
-      url: principalUrl,
-      depth: '0',
-      props: {
-        'c:schedule-inbox-URL': {},
-      },
-    });
-
-    // tsdav camelCases property names: schedule-inbox-URL becomes scheduleInboxURL
-    // Response structure: response[0]?.props?.scheduleInboxURL?.href
-    const inboxHref = response?.[0]?.props?.scheduleInboxURL?.href;
+    const inboxHref = await propertyHref(client, principalUrl, 'c:schedule-inbox-URL', 'scheduleInboxURL');
 
     if (!inboxHref) {
       logger.warn({ principalUrl }, 'Scheduling inbox not found (server may not support RFC 6638)');
@@ -101,13 +91,53 @@ export async function discoverSchedulingInbox(
     logger.debug({ principalUrl, inboxUrl: inboxHref }, 'Discovered scheduling inbox URL');
     return inboxHref;
   } catch (err: any) {
-    // Handle 404 or other errors gracefully - not all servers support scheduling
+    // a principal the server does not know: not all servers support scheduling
     if (err?.status === 404 || err?.statusCode === 404) {
       logger.warn({ principalUrl }, 'Principal not found (404) - scheduling not supported');
       return null;
     }
-
-    logger.warn({ principalUrl, err }, 'Failed to discover scheduling inbox - returning null');
-    return null;
+    // any other failure is no answer rather than a "no": kept as null, a passing failure would last
+    throw err;
   }
+}
+
+/**
+ * Discover the user's main calendar, as the server names it: RFC 6638 schedule-default-calendar-URL
+ *
+ * Twake Calendar, SabreDAV and Nextcloud answer it on the principal, which any calendar of the user
+ * gives (RFC 5397 current-user-principal). The RFC places it on the scheduling inbox, asked next.
+ *
+ * @param client - CalDAV client instance
+ * @param calendarUrl - URL of one of the user's calendars
+ * @param logger - Logger instance
+ * @returns the href of the calendar the server names, or null when it names none
+ * @throws whatever a PROPFIND throws, so that the caller can retry it
+ */
+export async function discoverMainCalendarUrl(
+  client: DAVClientType,
+  calendarUrl: string,
+  logger: Logger
+): Promise<string | null> {
+  const defaultCalendarOn = (url: string) => propertyHref(client, url, 'c:schedule-default-calendar-URL', 'scheduleDefaultCalendarURL');
+  const principal = await propertyHref(client, calendarUrl, 'd:current-user-principal', 'currentUserPrincipal');
+  if (!principal) return null;
+  const principalUrl = new URL(principal, calendarUrl).href;
+  const named = await defaultCalendarOn(principalUrl);
+  if (named) return named;
+  const inbox = await discoverSchedulingInbox(client, principalUrl, logger);
+  return inbox ? defaultCalendarOn(new URL(inbox, principalUrl).href) : null;
+}
+
+/**
+ * The href that one property of a resource holds
+ *
+ * @param client - CalDAV client instance
+ * @param url - URL of the resource
+ * @param property - the property itself, which tsdav wraps in <propfind><prop>…</prop></propfind>
+ * @param key - its name in tsdav's answer, which camelCases it: schedule-inbox-URL becomes scheduleInboxURL
+ * @returns the href, or null when the server gives none
+ */
+async function propertyHref(client: DAVClientType, url: string, property: string, key: string): Promise<string | null> {
+  const [answer] = await client.propfind({ url, depth: '0', props: { [property]: {} } });
+  return (answer?.props?.[key] as { href?: string } | undefined)?.href ?? null;
 }

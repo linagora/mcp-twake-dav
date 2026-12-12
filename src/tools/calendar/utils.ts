@@ -749,10 +749,11 @@ export function formatRangeEnd(): string {
  * Resolve which calendar(s) to query based on the calendar parameter and default setting
  *
  * Resolution order:
- * 1. calendarParam provided and != "all" -> fetch from that specific calendar
- * 2. calendarParam === "all" -> fetch from all calendars
- * 3. calendarParam absent + defaultCalendar set -> fetch from default calendar
- * 4. calendarParam absent + no default -> fetch from all calendars
+ * 1. calendarParam provided and != "all" -> fetch from that calendar, or the calendars of that group
+ * 2. calendarParam absent or "all" + defaultCalendar set -> fetch from the default calendar, or
+ *    from every calendar when it is "all"
+ * 3. calendarParam absent or "all" + no default -> fetch from the user's main calendar, as the
+ *    server names it, or from every calendar when it names none
  *
  * @param calendarService - Calendar service instance
  * @param calendarParam - Optional calendar name from tool parameter
@@ -771,7 +772,13 @@ export async function resolveCalendarEvents(
   const wanted = calendarParam?.trim() || undefined;
   const configured = defaultCalendar?.trim() || undefined;
   const target = !wanted || isAllCalendars(wanted) ? configured : wanted;
-  if (!target || isAllCalendars(target)) return calendarService.fetchAllEvents(timeRange);
+  if (!target) {
+    // no default configured: the user's main calendar, when the server names one, not their colleagues' too
+    const main = await calendarService.mainCalendar();
+    return main ? calendarService.fetchEventsFrom([main], timeRange) : calendarService.fetchAllEvents(timeRange);
+  }
+  // DAV_DEFAULT_CALENDAR=all
+  if (isAllCalendars(target)) return calendarService.fetchAllEvents(timeRange);
   // A group of access rights rather than one name: "mine", "writable", "read-only". A calendar that
   // actually carries one of those names keeps it.
   const access = isCalendarGroup(target) ? CALENDAR_GROUPS[target.toLowerCase()] : undefined;
@@ -788,10 +795,16 @@ export async function resolveCalendarEvents(
 export function calendarParamDescription(defaultCalendar?: string): string {
   const groups =
     'Also "mine" (the calendars you own), "writable" (every calendar you may write to, your own included), ' +
-    '"shared-write" (somebody else\'s calendars shared with write access) or "read-only" (where you may only read), ' +
-    'or "all" for every calendar — or for the default calendar, when one is configured. ' +
-    'A server that does not publish access rights answers a name or "all" only. ';
-  return 'Calendar name to search in. ' + groups + defaultCalendarText(defaultCalendar);
+    '"shared-write" (somebody else\'s calendars shared with write access) or "read-only" (where you may only read). ' +
+    '"all" means the default calendar. For every calendar, ask "writable" and "read-only"; ' +
+    'a server that does not publish access rights answers a name or "all" only: there, name the calendars one by one. ';
+  // without a configured default, the user's main calendar, as the server names it (see resolveCalendarEvents)
+  const fallback = isAllCalendars(defaultCalendar)
+    ? 'Defaults to every calendar.'
+    : defaultCalendar
+      ? defaultCalendarText(defaultCalendar)
+      : 'Defaults to your main calendar, as the server names it; to every calendar when it names none.';
+  return 'Calendar name to search in. ' + groups + fallback;
 }
 
 /**

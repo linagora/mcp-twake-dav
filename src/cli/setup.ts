@@ -127,6 +127,31 @@ function isValidUrl(input: string): string | null {
 }
 
 /**
+ * The calendar the queries read when the assistant names none (DAV_DEFAULT_CALENDAR)
+ *
+ * @param rl - Readline interface
+ * @param calendars - The calendars the connection test found
+ * @returns the value to configure: undefined for the main calendar, which the server names
+ *   (as for no calendar to choose from), a calendar's name, or "all" for every calendar
+ */
+export async function askDefaultCalendar(rl: ReturnType<typeof createInterface>, calendars: DAVCalendar[]): Promise<string | undefined> {
+  if (calendars.length === 0) {
+    console.log('\n  No calendars found. Skipping default calendar selection.');
+    return undefined;
+  }
+  if (calendars.length === 1) {
+    const name = getDisplayName(calendars[0]);
+    console.log(`\n  Only one calendar found: "${name}" (auto-selected)`);
+    return name;
+  }
+  const calNames = calendars.map(getDisplayName);
+  const calIndex = await askChoice(rl, 'Select default calendar:', ['(Main calendar)', ...calNames], true);
+  // (All) reads every calendar: without a default, the queries read the main calendar
+  if (calIndex === -1) return 'all';
+  return calIndex === 0 ? undefined : calNames[calIndex - 1];
+}
+
+/**
  * Run the full setup wizard
  */
 export async function runSetup(): Promise<void> {
@@ -199,22 +224,7 @@ export async function runSetup(): Promise<void> {
     console.log(`  Found ${calendars.length} calendar(s) and ${addressBooks.length} address book(s).`);
 
     // --- Step 5: Select default calendar ---
-    let defaultCalendar: string | undefined;
-
-    if (calendars.length === 0) {
-      console.log('\n  No calendars found. Skipping default calendar selection.');
-    } else if (calendars.length === 1) {
-      const name = getDisplayName(calendars[0]);
-      defaultCalendar = name;
-      console.log(`\n  Only one calendar found: "${name}" (auto-selected)`);
-    } else {
-      const calNames = calendars.map(getDisplayName);
-      const calIndex = await askChoice(rl, 'Select default calendar:', calNames, true);
-      if (calIndex >= 0) {
-        defaultCalendar = calNames[calIndex];
-      }
-      // calIndex === -1 means "All" → no default set
-    }
+    const defaultCalendar = await askDefaultCalendar(rl, calendars);
 
     // --- Step 6: Select default address book ---
     let defaultAddressBook: string | undefined;

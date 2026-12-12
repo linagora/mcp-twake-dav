@@ -4,6 +4,11 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking**: without `DAV_DEFAULT_CALENDAR`, the query tools (`get_todays_schedule`, `get_events_in_range`, `get_next_event`, `search_events`, `check_availability`) read the user's main calendar, as the server names it, rather than every calendar the account sees: a colleague's meeting in a calendar shared with the user no longer lands in their agenda. The calendar is RFC 6638 `schedule-default-calendar-URL`, asked once on the principal, where Twake Calendar, Nextcloud and other SabreDAV servers answer it, then on the scheduling inbox, where the RFC puts it. `calendar: "all"` reads that calendar too, as it already followed a configured default; the other calendars stay a name or a group away (`"mine"`, `"writable"`, `"read-only"`), and the description of the `calendar` parameter says so. A server that names no calendar keeps every calendar; one that fails to answer gets every calendar for that query, and the next query asks again. To keep every calendar by default, set `DAV_DEFAULT_CALENDAR=all`: the query tools used to take it as no default at all, the tools that write still do.
+- `mcp-twake-dav setup` offers *(Main calendar)* first, which leaves `DAV_DEFAULT_CALENDAR` unset, and *(All)* now writes `DAV_DEFAULT_CALENDAR=all`, as an unset default no longer reads every calendar.
+
 ## [4.3.0] - 2026-11-20
 
 ### Changed
