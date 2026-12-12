@@ -15,6 +15,7 @@ import {
   getEndOfDay,
   resolveCalendarEvents,
   calendarParamDescription,
+  calendarFilterText,
   paginationParams,
   checkWindow,
   pageWindow,
@@ -39,10 +40,11 @@ export function registerTodaysScheduleTool(
 ): void {
   server.tool(
     'get_todays_schedule',
-    'Get the events scheduled for today, sorted by time, one page at a time. When the response has a nextCursor, more events remain. Optionally filter by calendar name or group (see the calendar parameter).',
+    'Get the events scheduled for today, sorted by time, one page at a time. When the response has a nextCursor, more events remain. ' +
+      calendarFilterText(calendarService.ownCalendarsOnly),
     {
       ...paginationParams,
-      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar)),
+      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar, calendarService.ownCalendarsOnly)),
     },
     {
       readOnlyHint: true,

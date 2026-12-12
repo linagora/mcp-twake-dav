@@ -49,7 +49,7 @@ export function registerSearchEventsTool(
       attendee: z.string().optional().describe('Attendee name to filter by'),
       when: z.string().optional().describe('Date range to search (defaults to next 30 days). Examples: \'this week\', \'next month\''),
       ...paginationParams,
-      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar)),
+      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar, calendarService.ownCalendarsOnly)),
     },
     {
       readOnlyHint: true,

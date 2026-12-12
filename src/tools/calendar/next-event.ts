@@ -13,6 +13,7 @@ import {
   formatEvent,
   resolveCalendarEvents,
   calendarParamDescription,
+  calendarFilterText,
 } from './utils.js';
 
 /**
@@ -31,9 +32,9 @@ export function registerNextEventTool(
 ): void {
   server.tool(
     'get_next_event',
-    'Get the next upcoming calendar event. Returns the soonest event. Optionally filter by calendar name or group (see the calendar parameter).',
+    'Get the next upcoming calendar event. Returns the soonest event. ' + calendarFilterText(calendarService.ownCalendarsOnly),
     {
-      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar)),
+      calendar: z.string().optional().describe(calendarParamDescription(defaultCalendar, calendarService.ownCalendarsOnly)),
     },
     {
       readOnlyHint: true,

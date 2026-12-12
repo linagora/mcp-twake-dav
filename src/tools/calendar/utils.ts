@@ -755,6 +755,9 @@ export function formatRangeEnd(): string {
  * 3. calendarParam absent or "all" + no default -> fetch from the user's main calendar, as the
  *    server names it, or from every calendar when it names none
  *
+ * With DAV_CALENDARS=mine, "every calendar" and the group "mine" mean the user's own calendars, a main
+ * calendar that is not one of them is passed over, and a calendar or a group of others is refused.
+ *
  * @param calendarService - Calendar service instance
  * @param calendarParam - Optional calendar name from tool parameter
  * @param defaultCalendar - Optional default calendar name from config
@@ -774,7 +777,7 @@ export async function resolveCalendarEvents(
   const target = !wanted || isAllCalendars(wanted) ? configured : wanted;
   if (!target) {
     // no default configured: the user's main calendar, when the server names one, not their colleagues' too
-    const main = await calendarService.mainCalendar();
+    const main = await calendarService.readableMainCalendar();
     return main ? calendarService.fetchEventsFrom([main], timeRange) : calendarService.fetchAllEvents(timeRange);
   }
   // DAV_DEFAULT_CALENDAR=all
@@ -790,9 +793,19 @@ export async function resolveCalendarEvents(
  * Description of the `calendar` parameter, shared by the query tools
  *
  * @param defaultCalendar - DAV_DEFAULT_CALENDAR, when the user configured one
+ * @param ownCalendarsOnly - DAV_CALENDARS=mine: the query reads only the user's calendars, and no group
  * @returns the description shown to the model
  */
-export function calendarParamDescription(defaultCalendar?: string): string {
+export function calendarParamDescription(defaultCalendar: string | undefined, ownCalendarsOnly: boolean): string {
+  if (ownCalendarsOnly) {
+    // "mine" is every calendar such a server reads
+    const yours = isAllCalendars(defaultCalendar) || defaultCalendar?.trim().toLowerCase() === 'mine'
+      ? 'Defaults to all your calendars.'
+      : defaultCalendar
+        ? defaultCalendarText(defaultCalendar)
+        : 'Defaults to your main calendar, as the server names it; to all your calendars when it names none.';
+    return 'One of your calendars, by name. "all" means the default calendar. ' + yours;
+  }
   const groups =
     'Also "mine" (the calendars you own), "writable" (every calendar you may write to, your own included), ' +
     '"shared-write" (somebody else\'s calendars shared with write access) or "read-only" (where you may only read). ' +
@@ -805,6 +818,15 @@ export function calendarParamDescription(defaultCalendar?: string): string {
       ? defaultCalendarText(defaultCalendar)
       : 'Defaults to your main calendar, as the server names it; to every calendar when it names none.';
   return 'Calendar name to search in. ' + groups + fallback;
+}
+
+/**
+ * How a query tool points to its calendar parameter: the groups only where a query may read them
+ *
+ * @param ownCalendarsOnly - DAV_CALENDARS=mine
+ */
+export function calendarFilterText(ownCalendarsOnly: boolean): string {
+  return `Optionally filter by calendar name${ownCalendarsOnly ? '' : ' or group'} (see the calendar parameter).`;
 }
 
 /**

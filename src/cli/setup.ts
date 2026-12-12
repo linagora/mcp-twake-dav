@@ -60,6 +60,7 @@ async function testConnection(
     DAV_TOKEN: token,
     LOG_LEVEL: 'warn',
     DAV_DEFAULT_CALENDAR: undefined,
+    DAV_CALENDARS: 'all',
     DAV_DEFAULT_ADDRESSBOOK: undefined,
     DAV_RECURRING_WRITES: 'true',
     DAV_APPROVAL: 'elicit',

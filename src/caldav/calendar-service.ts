@@ -63,6 +63,8 @@ export class CalendarService {
   private schedulingInboxUrl: string | null | undefined = undefined;
   /** the search for the main calendar, done once (see mainCalendar) */
   private mainCalendarSearch?: Promise<DAVCalendar | undefined>;
+  /** whether the last discovery failed to get the access rights, rather than the server publishing none */
+  private rightsFailed = false;
 
   /**
    * Create a new CalendarService
@@ -132,12 +134,15 @@ export class CalendarService {
           this.calendars = await withRetry(() => discoverCalendars(this.client, this.logger), this.logger);
         }
         // a server that does not publish the rights, or one that keeps failing, leaves them unknown
+        this.rightsFailed = false;
         this.sharing = await withRetry(() => discoverCalendarAccess(this.client, this.calendars, this.logger), this.logger).catch((err) => {
           this.logger.warn({ err }, 'Calendar access rights not available, listing calendars without them');
+          this.rightsFailed = true;
           return new Map<string, CalendarSharing>();
         });
-        // an empty list is not kept: the next call discovers again, as before the rights
-        this.loaded = this.calendars.length > 0;
+        // an empty list is not kept: the next call discovers again, as before the rights. With DAV_CALENDARS=mine,
+        // neither are rights that failed to come: every read would be refused until the server restarts.
+        this.loaded = this.calendars.length > 0 && !(this.rightsFailed && this.ownCalendarsOnly);
         if (!this.loaded) this.loading = undefined;
       } catch (error) {
         // a failed discovery is tried again by the next call
@@ -196,7 +201,42 @@ export class CalendarService {
    */
   async hasCalendarNamed(name: string): Promise<boolean> {
     await this.listCalendars();
-    return this.calendars.some((calendar) => String(calendar.displayName || '').toLowerCase() === name.trim().toLowerCase());
+    return this.calendarsNamed(name).length > 0;
+  }
+
+  /** Whether the tools that read see only the user's own calendars (DAV_CALENDARS=mine) */
+  get ownCalendarsOnly(): boolean {
+    return this.config.DAV_CALENDARS === 'mine';
+  }
+
+  /**
+   * The calendars a tool that reads may see: every calendar, or the user's own ones with DAV_CALENDARS=mine
+   *
+   * @throws Error if the discovery fails; with DAV_CALENDARS=mine, if the access rights of no calendar are known
+   *   (see ownAmong)
+   */
+  async readableCalendars(): Promise<DAVCalendar[]> {
+    const calendars = await this.listCalendars();
+    return this.ownCalendarsOnly ? this.ownAmong(calendars) : calendars;
+  }
+
+  /**
+   * The user's own calendars among these, for DAV_CALENDARS=mine: the ones list_calendars gives as theirs, which
+   * they own and may write to. A calendar they own but may only read is not among them, as some servers name the
+   * account as the owner of a calendar shared with it read-only; nor is a calendar whose rights are unknown.
+   *
+   * @throws Error if the access rights of no calendar are known: the server publishes none, or they could not be
+   *   read just now, and the user's calendars cannot be told from the others
+   */
+  private ownAmong(calendars: DAVCalendar[]): DAVCalendar[] {
+    if (this.calendars.every((calendar) => this.calendarAccess(calendar) === undefined)) {
+      throw new Error(
+        this.rightsFailed
+          ? 'The access rights of the calendars could not be read just now, so yours cannot be told from the others (DAV_CALENDARS=mine).\n\nFix: Try again in a moment.'
+          : 'This server does not publish the access rights of its calendars, so yours cannot be told from the others (DAV_CALENDARS=mine).\n\nFix: Set DAV_CALENDARS=all to read every calendar, the ones shared with you included.'
+      );
+    }
+    return calendars.filter((calendar) => this.calendarAccess(calendar) === 'mine');
   }
 
   /**
@@ -222,6 +262,11 @@ export class CalendarService {
     await this.listCalendars();
 
     const groups = Array.isArray(access) ? access : [access];
+    if (this.ownCalendarsOnly) {
+      if (groups.some((group) => group !== 'mine')) throw this.groupNotYours();
+      // "mine" is every calendar a read may see
+      return this.fetchAllEvents(timeRange);
+    }
     const targets = this.calendars.filter((calendar) => {
       const own = this.calendarAccess(calendar);
       return own !== undefined && groups.includes(own);
@@ -333,13 +378,46 @@ export class CalendarService {
     const wanted = name?.trim();
     if (!wanted || isAllCalendars(wanted)) return this.calendars;
     // a calendar that really carries the name keeps it, as in the query tools
-    const named = this.calendars.filter((calendar) => String(calendar.displayName || '').toLowerCase() === wanted.toLowerCase());
+    const named = this.calendarsNamed(wanted);
     if (named.length > 0 || !isCalendarGroup(wanted)) return named;
     const groups = CALENDAR_GROUPS[wanted.toLowerCase()];
     return this.calendars.filter((calendar) => {
       const access = this.calendarAccess(calendar);
       return access !== undefined && groups.includes(access);
     });
+  }
+
+  /** The calendars that carry this display name, whatever the case */
+  private calendarsNamed(name: string): DAVCalendar[] {
+    return this.calendars.filter((calendar) => String(calendar.displayName || '').toLowerCase() === name.trim().toLowerCase());
+  }
+
+  /**
+   * The calendars a read of this name sees: those of calendarsFor, the user's own ones only with DAV_CALENDARS=mine,
+   * where "mine" and "all" both mean all of them
+   *
+   * @throws Error when the name matches no calendar; with DAV_CALENDARS=mine, when the user's calendars cannot be
+   *   told from the others (see ownAmong), or the name is a calendar that is not theirs, or a group that takes one in
+   */
+  private readableCalendarsFor(name: string | undefined): DAVCalendar[] {
+    const wanted = name?.trim();
+    if (!this.ownCalendarsOnly) {
+      const targets = this.calendarsFor(wanted);
+      if (wanted && targets.length === 0) throw this.noCalendarFor(wanted);
+      return targets;
+    }
+    const own = this.ownAmong(this.calendars);
+    if (!wanted || isAllCalendars(wanted)) return own;
+    const named = this.calendarsNamed(wanted);
+    // a group, unless a calendar carries its name (see calendarsFor)
+    if (named.length === 0 && isCalendarGroup(wanted)) {
+      if (CALENDAR_GROUPS[wanted.toLowerCase()].some((group) => group !== 'mine')) throw this.groupNotYours();
+      return own;
+    }
+    if (named.length === 0) throw this.notFound(wanted);
+    const yours = named.filter((calendar) => own.includes(calendar));
+    if (yours.length === 0) throw this.notYours(wanted);
+    return yours;
   }
 
   /**
@@ -383,18 +461,33 @@ export class CalendarService {
    * @throws Error if no calendar has this name
    */
   async fetchEventsByCalendarName(name: string, timeRange?: TimeRange): Promise<DAVCalendarObject[]> {
-    await this.listCalendars();
-    const match = this.calendars.find(
-      (cal) => (String(cal.displayName || '')).toLowerCase() === name.trim().toLowerCase()
-    );
+    const readable = await this.readableCalendars();
+    // a name two calendars share reads the one a read may see
+    const named = this.calendarsNamed(name);
+    const match = named.find((cal) => readable.includes(cal));
     if (!match) {
-      throw this.notFound(name);
+      throw named.length > 0 ? this.notYours(name) : this.notFound(name);
     }
     return this.fetchEventsFrom([match], timeRange);
   }
 
+  /** The error for a calendar the account sees but that is not among the user's own, with DAV_CALENDARS=mine */
+  private notYours(name: string): Error {
+    return new Error(
+      `"${name}" is not among the calendars list_calendars gives as yours, and this server reads only those (DAV_CALENDARS=mine).\n\nFix: Use list_calendars to see them.`
+    );
+  }
+
+  /** The error for a group other than "mine", with DAV_CALENDARS=mine */
+  private groupNotYours(): Error {
+    return new Error(
+      'This group takes in calendars that list_calendars does not give as yours, and this server reads only those (DAV_CALENDARS=mine).\n\nFix: Leave the calendar out, or name one of yours: use list_calendars to see them.'
+    );
+  }
+
   /**
-   * Fetch events from ALL calendars (CAL-06 multi-calendar aggregation)
+   * Fetch events from ALL calendars a read may see (CAL-06 multi-calendar aggregation): the user's own
+   * ones only with DAV_CALENDARS=mine
    *
    * Fetches events from all calendars in parallel, then flattens results.
    * Each calendar uses its own CTag-based caching strategy.
@@ -404,13 +497,12 @@ export class CalendarService {
    * @throws Error if any calendar fetch fails after retries
    */
   async fetchAllEvents(timeRange?: TimeRange): Promise<DAVCalendarObject[]> {
-    // Ensure calendars are loaded
-    await this.listCalendars();
+    const calendars = await this.readableCalendars();
 
-    const flattened = await this.fetchEventsFrom(this.calendars, timeRange);
+    const flattened = await this.fetchEventsFrom(calendars, timeRange);
 
     this.logger.info(
-      { calendarCount: this.calendars.length, totalObjects: flattened.length },
+      { calendarCount: calendars.length, totalObjects: flattened.length },
       'Fetched events from all calendars'
     );
 
@@ -634,6 +726,19 @@ export class CalendarService {
   }
 
   /**
+   * The user's main calendar, when the server names one and a read may see it: with DAV_CALENDARS=mine, only when
+   * it is one of the user's own calendars
+   *
+   * @throws Error with DAV_CALENDARS=mine, when the user's calendars cannot be told from the others (see ownAmong)
+   */
+  async readableMainCalendar(): Promise<DAVCalendar | undefined> {
+    const main = await this.mainCalendar();
+    if (!main || !this.ownCalendarsOnly) return main;
+    const readable = await this.readableCalendars();
+    return readable.find((calendar) => calendarKey(calendar.url) === calendarKey(main.url));
+  }
+
+  /**
    * Find an event by UID across all calendars or a specific calendar
    *
    * @param uid - The UID of the event to find
@@ -800,8 +905,7 @@ export class CalendarService {
     await this.listCalendars();
     // "all" and no name mean the configured default calendar, when there is one
     const wanted = this.resolveCalendarName(calendarName);
-    const targets = this.calendarsFor(wanted);
-    if (wanted && targets.length === 0) throw this.noCalendarFor(wanted);
+    const targets = this.readableCalendarsFor(wanted);
     const icalTime = (iso: string) => `${new Date(iso).toISOString().slice(0, 19).replace(/[-:.]/g, '')}Z`;
     const filters = [
       {
