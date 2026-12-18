@@ -1,6 +1,6 @@
 /**
- * What the tools that list events show of each one beyond its time and place: its recurrence,
- * organizer, categories and link.
+ * What the tools that list events show of each one beyond its time and place: its description,
+ * recurrence, organizer, categories and link.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -51,6 +51,15 @@ describe('event details', () => {
     const text = (result as { content: Array<{ text: string }> }).content.map((c) => c.text).join('\n');
     return { text, isError: Boolean(result.isError) };
   };
+
+  it('search_events shows the description it matched, its lines indented', async () => {
+    serve(ical('UID:kickoff', 'SUMMARY:Kickoff', 'DTSTART:20261110T090000Z', 'DTEND:20261110T100000Z', 'DESCRIPTION:Agenda: budget review\\nRoom booked by Anne'));
+
+    const { text, isError } = await call('search_events', { query: 'budget', ...november });
+
+    expect(isError, text).toBe(false);
+    expect(text).toContain('  Description:\n    Agenda: budget review\n    Room booked by Anne');
+  });
 
   it('get_events_in_range gives each occurrence of a series the rule it repeats by', async () => {
     serve(ical('UID:weekly', 'SUMMARY:Weekly', 'DTSTART:20261103T090000Z', 'DTEND:20261103T093000Z', 'RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=2'));

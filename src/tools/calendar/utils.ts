@@ -205,6 +205,24 @@ function omittedAttendees(total: number): string {
   return total > MAX_ATTENDEES_SHOWN ? `, and ${total - MAX_ATTENDEES_SHOWN} more not shown (${total} in total, all_attendees with a small limit lists them)` : '';
 }
 
+// The most characters of a description a list shows, as a reader counts them: 100 events add 50 000 at most.
+const DESCRIPTION_CHARS = 500;
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * The lines of a description under its event: indented, a run of blank lines read as one, and, unless
+ * whole, cut after DESCRIPTION_CHARS characters with what remains and where to read it.
+ */
+function descriptionLines(description: string, whole: boolean): string[] {
+  const text = description.trim().replace(/\r\n?/g, '\n').replace(/\n[ \t]*(\n[ \t]*)+\n/g, '\n\n');
+  const chars = Array.from(GRAPHEMES.segment(text), ({ segment }) => segment);
+  const cut = !whole && chars.length > DESCRIPTION_CHARS;
+  const shown = cut ? `${chars.slice(0, DESCRIPTION_CHARS).join('').trimEnd()}…` : text;
+  const lines = shown.split('\n').map((line) => (line.trim() ? `    ${line}` : ''));
+  if (cut) lines.push(`    [${chars.length - DESCRIPTION_CHARS} more characters: get_event gives the whole description]`);
+  return ['  Description:', ...lines];
+}
+
 /**
  * Format event as concise multi-line text for LLM consumption
  *
@@ -215,13 +233,19 @@ function omittedAttendees(total: number): string {
  *   Organizer: Pierre Dupont <pierre@example.com>
  *   Attendees: Pierre Dupont, Marie Martin
  *   Repeats: FREQ=WEEKLY;BYDAY=MO
+ *   Description:
+ *     What each of us did last week
  *
  * @param event - EventDTO to format
  * @param userTimezone - Optional user timezone for display (e.g., "Europe/Paris")
- * @param allAttendees - Show every attendee instead of the first ones
+ * @param options - allAttendees: every attendee instead of the first ones; wholeDescription: the description uncut
  * @returns Multi-line formatted event string
  */
-export function formatEvent(event: EventDTO, userTimezone?: string, allAttendees = false): string {
+export function formatEvent(
+  event: EventDTO,
+  userTimezone?: string,
+  { allAttendees = false, wholeDescription = false }: { allAttendees?: boolean; wholeDescription?: boolean } = {},
+): string {
   const shownAttendees = allAttendees ? Infinity : MAX_ATTENDEES_SHOWN;
   const omitted = (total: number) => (allAttendees ? '' : omittedAttendees(total));
   const lines: string[] = [];
@@ -285,6 +309,11 @@ export function formatEvent(event: EventDTO, userTimezone?: string, allAttendees
 
   if (event.link) {
     lines.push(`  Link: ${event.link}`);
+  }
+
+  // Last, as it spans several lines
+  if (event.description?.trim()) {
+    lines.push(...descriptionLines(event.description, wholeDescription));
   }
 
   return lines.join('\n');

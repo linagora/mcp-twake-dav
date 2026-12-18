@@ -746,14 +746,38 @@ export class CalendarService {
    * @returns EventDTO with full data including _raw, etag, url, or null if not found
    */
   async findEventByUid(uid: string, calendarName?: string): Promise<EventDTO | null> {
+    return this.findEventIn(uid, () => {
+      const targets = this.calendarsFor(calendarName);
+      if (calendarName && targets.length === 0) throw this.noCalendarFor(calendarName);
+      return targets;
+    });
+  }
+
+  /**
+   * Find an event by UID for a tool that reads: in the calendars a read may see, the user's own ones only with
+   * DAV_CALENDARS=mine
+   *
+   * @param uid - The UID of the event to find
+   * @param calendarName - A calendar or a group; every calendar a read may see when absent or "all"
+   * @returns EventDTO, or null if not found
+   * @throws Error when the name matches no calendar, or one a read may not see (see readableCalendarsFor)
+   */
+  async findReadableEventByUid(uid: string, calendarName?: string): Promise<EventDTO | null> {
+    return this.findEventIn(uid, () => this.readableCalendarsFor(calendarName));
+  }
+
+  /**
+   * Find an event by UID in the calendars `select` gives once the calendars are listed
+   */
+  private async findEventIn(uid: string, select: () => DAVCalendar[]): Promise<EventDTO | null> {
+    let targets: DAVCalendar[] | undefined;
     // 1. Server-side lookup: calendar-query with a UID prop-filter (RFC 4791 9.7.5).
     //    Some servers (e.g. OpenPaaS / Twake Calendar) do not return every object
     //    on an unfiltered full-collection query, so the client-side scan below
     //    can miss events that do exist.
     try {
       await this.listCalendars();
-      const targets = this.calendarsFor(calendarName);
-      if (calendarName && targets.length === 0) throw this.noCalendarFor(calendarName);
+      targets = select();
       const filters = [
         {
           'comp-filter': {
@@ -794,7 +818,7 @@ export class CalendarService {
     }
 
     // 2. Fallback: fetch raw calendar objects, from the same calendars as above (a group is not a calendar name)
-    const rawObjects = await this.fetchEventsFrom(this.calendarsFor(calendarName));
+    const rawObjects = await this.fetchEventsFrom(targets ?? select());
 
     // Transform and search for matching UID
     for (const obj of rawObjects) {
