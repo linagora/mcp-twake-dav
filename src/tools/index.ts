@@ -21,6 +21,7 @@ import { registerNextEventTool } from './calendar/next-event.js';
 import { registerTodaysScheduleTool } from './calendar/today.js';
 import { registerDateRangeTool } from './calendar/date-range.js';
 import { registerSearchEventsTool } from './calendar/search.js';
+import { registerGetEventTool } from './calendar/get-event.js';
 import { registerDeleteEventTool } from './calendar/delete-event.js';
 import { registerCreateEventTool } from './calendar/create-event.js';
 import { registerUpdateEventTool } from './calendar/update-event.js';
@@ -119,6 +120,7 @@ export function registerAllTools(
   registerTodaysScheduleTool(server, calendarService, logger, defaultCalendar, userTimezone);
   registerDateRangeTool(server, calendarService, logger, defaultCalendar, userTimezone);
   registerSearchEventsTool(server, calendarService, logger, defaultCalendar, userTimezone);
+  registerGetEventTool(server, calendarService, logger, userTimezone);
 
   // Register calendar write tools (Phase 9)
   const recurringWrites = config?.DAV_RECURRING_WRITES !== 'false';

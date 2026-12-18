@@ -11,7 +11,7 @@
 
 ## What is it?
 
-`mcp-twake-dav` is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. MCP is the open standard that lets AI assistants (Claude Desktop, Claude Code, Hermes Agent, Cursor, VS Code and many others) use external tools. This server exposes your **calendars** and **address books** to the assistant as **21 tools**: agenda, availability, events, reminders, invitations and contacts.
+`mcp-twake-dav` is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. MCP is the open standard that lets AI assistants (Claude Desktop, Claude Code, Hermes Agent, Cursor, VS Code and many others) use external tools. This server exposes your **calendars** and **address books** to the assistant as **22 tools**: agenda, availability, events, reminders, invitations and contacts.
 
 It speaks the open standards **CalDAV** ([RFC 4791](https://www.rfc-editor.org/rfc/rfc4791)), **CardDAV** ([RFC 6352](https://www.rfc-editor.org/rfc/rfc6352)) and CalDAV scheduling ([RFC 6638](https://www.rfc-editor.org/rfc/rfc6638)). It is built for Twake Calendar and works with other SabreDAV-compatible servers (Nextcloud, SOGo, DAViCal, ownCloud…).
 
@@ -46,11 +46,11 @@ Used together, they let one assistant prepare a meeting from the invitation, the
 
 ## Features
 
-### 21 MCP tools
+### 22 MCP tools
 
 | Category | Tools |
 |---|---|
-| Calendar, read | `get_next_event`, `get_todays_schedule`, `get_events_in_range`, `search_events`, `check_availability`, `list_calendars` |
+| Calendar, read | `get_next_event`, `get_todays_schedule`, `get_events_in_range`, `search_events`, `get_event` (one event whole, by UID), `check_availability`, `list_calendars` |
 | Calendar, write | `create_event` (with attendees and recurrence), `update_event`, `delete_event` ⚠️, `add_alarm`, `remove_alarm` |
 | Invitations | `list_invitations` (events of your calendars awaiting your answer, next 30 days by default), `respond_to_invitation` ⚠️ |
 | Contacts, read | `search_contacts`, `get_contact_details`, `list_contacts`, `list_addressbooks` |
@@ -67,6 +67,7 @@ Used together, they let one assistant prepare a meeting from the invitation, the
 - **Recurring events**: RRULE expansion with safety limits, single-occurrence edits and deletions, and an opt-out (`DAV_RECURRING_WRITES=false`) for cautious deployments.
 - **Reliable updates**: events are found by UID with a server-side query; updates use parse-modify-serialize, so alarms, attendees and `X-` properties are preserved.
 - **Status display**: cancelled and tentative events, attendee participation status.
+- **Event details**: each event listed shows its organizer, the rule it repeats by, its categories, its link (the `URL` property, often where to register) and its description, cut after 500 characters; `get_event` gives one event whole, by UID.
 - **Pagination by date**: `get_events_in_range`, `get_todays_schedule` and `search_events` take `limit` (default 50, maximum 100) and `cursor`, and return a `nextCursor` while events remain. A range covers 92 days at most. An event shows its first 10 attendees; `all_attendees` lists them all, with a small `limit` since an answer can then reach hundreds of thousands of characters.
 - **Visible failures**: a DAV read that fails or times out (30 seconds), including an error inside a 207, is reported to the assistant as an error, not as an empty result. Objects that could not be read are named next to the result. Cancelling a tool call cancels its requests. A read is retried only on 429, 503 and network errors, `Retry-After` honoured up to 10 seconds. A write is never retried: without an answer, the assistant is told its outcome is unknown.
 - **Five authentication methods**: Basic, Bearer, OpenPaaS ESNToken, **token command** (short-lived tokens refreshed before every call) and an external credentials file.
@@ -202,7 +203,7 @@ get_todays_schedule(calendar: "read-only")    # where you may only read: shared 
 
 Without `DAV_DEFAULT_CALENDAR`, a query that names no calendar reads your main calendar: the one the server names as yours (RFC 6638 `schedule-default-calendar-URL`, which Twake Calendar, Nextcloud and other SabreDAV servers give), or every calendar when the server names none. A group can also be the default calendar (`DAV_DEFAULT_CALENDAR=mine`): an assistant then reads the calendars you own unless it names another calendar. `calendar: "all"` follows the default, configured or your main calendar — an assistant sends "all" on its own, and asking for your agenda is not asking for every calendar — so every calendar takes two groups, `"writable"` and `"read-only"`. `DAV_DEFAULT_CALENDAR=all` reads every calendar by default, as the query tools did before they read your main calendar. A name still targets one calendar — a calendar that really is called `mine` keeps its own name.
 
-`create_event` needs a calendar name when the default is a group, since creating an event in several calendars at once has no meaning. The tools that find an event by UID — `update_event`, `delete_event`, `add_alarm`, `remove_alarm` — search the calendars of that group.
+`create_event` needs a calendar name when the default is a group, since creating an event in several calendars at once has no meaning. The tools that find an event by UID — `update_event`, `delete_event`, `add_alarm`, `remove_alarm` — search the calendars of that group. `get_event`, which only reads, searches every calendar the tools that read may see, whatever the default, unless it is given a calendar or a group.
 
 The rights come from three properties:
 
@@ -219,7 +220,7 @@ A server that publishes none of them gets the plain list, and asking for a group
 With `DAV_CALENDARS=mine`, the tools that read see only the calendars `list_calendars` would put under *My calendars*: the ones you own and may write to. A calendar you own but may only read is left out, as some servers name your account as the owner of a calendar shared with you read-only; so is a calendar whose rights the server does not give.
 
 - `list_calendars` lists them alone, and its description and the `calendar` parameter of the tools that read no longer mention the groups, which makes the tool definitions shorter;
-- `get_todays_schedule`, `get_events_in_range`, `get_next_event`, `search_events`, `check_availability` and `list_invitations` read nothing else: naming another calendar, or a group that takes one in (`writable`, `shared-write`, `read-only`), gets an error that says why, and nothing is read;
+- `get_todays_schedule`, `get_events_in_range`, `get_next_event`, `search_events`, `get_event`, `check_availability` and `list_invitations` read nothing else: naming another calendar, or a group that takes one in (`writable`, `shared-write`, `read-only`), gets an error that says why, and nothing is read;
 - a query that names no calendar reads your main calendar when it is one of yours, and all your calendars where it would have read every calendar (`DAV_DEFAULT_CALENDAR=all`, a server that names no main calendar, or one that names a calendar shared with you); the group `mine` reads all your calendars too;
 - `DAV_DEFAULT_CALENDAR=writable`, `shared-write` or `read-only` stops the server at start, as every query without a calendar would be refused;
 - the tools that write are unchanged: `create_event` writes into a calendar shared with you when you name it, and `update_event`, `delete_event`, `add_alarm`, `remove_alarm` and `respond_to_invitation` still find an event in any calendar.

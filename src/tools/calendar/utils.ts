@@ -20,7 +20,7 @@ import type { CalendarService, TimeRange } from '../../caldav/calendar-service.j
 import { CALENDAR_GROUPS, isAllCalendars, isCalendarGroup } from '../../caldav/access.js';
 import type { EventDTO, FreeBusyPeriod } from '../../types/dtos.js';
 import { addReadWarning, hasPartialRead } from '../../caldav/dav-fetch.js';
-import { transformCalendarObject } from '../../transformers/event.js';
+import { readEventDetails, transformCalendarObject, type EventDetails } from '../../transformers/event.js';
 import { expandRecurringEvent } from '../../transformers/recurrence.js';
 
 /**
@@ -205,6 +205,24 @@ function omittedAttendees(total: number): string {
   return total > MAX_ATTENDEES_SHOWN ? `, and ${total - MAX_ATTENDEES_SHOWN} more not shown (${total} in total, all_attendees with a small limit lists them)` : '';
 }
 
+// The most characters of a description a list shows, as a reader counts them: 100 events add 50 000 at most.
+const DESCRIPTION_CHARS = 500;
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * The lines of a description under its event: indented, a run of blank lines read as one, and, unless
+ * whole, cut after DESCRIPTION_CHARS characters with what remains and where to read it.
+ */
+function descriptionLines(description: string, whole: boolean): string[] {
+  const text = description.trim().replace(/\r\n?/g, '\n').replace(/\n[ \t]*(\n[ \t]*)+\n/g, '\n\n');
+  const chars = Array.from(GRAPHEMES.segment(text), ({ segment }) => segment);
+  const cut = !whole && chars.length > DESCRIPTION_CHARS;
+  const shown = cut ? `${chars.slice(0, DESCRIPTION_CHARS).join('').trimEnd()}…` : text;
+  const lines = shown.split('\n').map((line) => (line.trim() ? `    ${line}` : ''));
+  if (cut) lines.push(`    [${chars.length - DESCRIPTION_CHARS} more characters: get_event gives the whole description]`);
+  return ['  Description:', ...lines];
+}
+
 /**
  * Format event as concise multi-line text for LLM consumption
  *
@@ -212,14 +230,22 @@ function omittedAttendees(total: number): string {
  * Team Standup
  *   Mon Jan 30, 9:00 AM - 9:30 AM (Europe/Paris)
  *   at Conference Room A
+ *   Organizer: Pierre Dupont <pierre@example.com>
  *   Attendees: Pierre Dupont, Marie Martin
+ *   Repeats: FREQ=WEEKLY;BYDAY=MO
+ *   Description:
+ *     What each of us did last week
  *
  * @param event - EventDTO to format
  * @param userTimezone - Optional user timezone for display (e.g., "Europe/Paris")
- * @param allAttendees - Show every attendee instead of the first ones
+ * @param options - allAttendees: every attendee instead of the first ones; wholeDescription: the description uncut
  * @returns Multi-line formatted event string
  */
-export function formatEvent(event: EventDTO, userTimezone?: string, allAttendees = false): string {
+export function formatEvent(
+  event: EventDTO,
+  userTimezone?: string,
+  { allAttendees = false, wholeDescription = false }: { allAttendees?: boolean; wholeDescription?: boolean } = {},
+): string {
   const shownAttendees = allAttendees ? Infinity : MAX_ATTENDEES_SHOWN;
   const omitted = (total: number) => (allAttendees ? '' : omittedAttendees(total));
   const lines: string[] = [];
@@ -249,6 +275,12 @@ export function formatEvent(event: EventDTO, userTimezone?: string, allAttendees
     lines.push(`  at ${event.location}`);
   }
 
+  // Who organizes it: its name and address, or the one it has
+  if (event.organizer) {
+    const { name, email } = event.organizer;
+    lines.push(`  Organizer: ${email && name !== email ? `${name} <${email}>` : name}`);
+  }
+
   // Line 5: Attendees with participation status (if present, indented)
   if (event.attendeeDetails && event.attendeeDetails.length > 0) {
     const attendeesList = event.attendeeDetails
@@ -264,6 +296,24 @@ export function formatEvent(event: EventDTO, userTimezone?: string, allAttendees
   } else if (event.attendees.length > 0) {
     // Fallback to simple attendee list if no details available
     lines.push(`  Attendees: ${event.attendees.slice(0, shownAttendees).join(', ')}${omitted(event.attendees.length)}`);
+  }
+
+  // The rule of the series, on each of its occurrences
+  if (event.recurrenceRule) {
+    lines.push(`  Repeats: ${event.recurrenceRule.replace(/^RRULE:/i, '')}`);
+  }
+
+  if (event.categories?.length) {
+    lines.push(`  Categories: ${event.categories.join(', ')}`);
+  }
+
+  if (event.link) {
+    lines.push(`  Link: ${event.link}`);
+  }
+
+  // Last, as it spans several lines
+  if (event.description?.trim()) {
+    lines.push(...descriptionLines(event.description, wholeDescription));
   }
 
   return lines.join('\n');
@@ -473,6 +523,7 @@ export function expandEvents(
                 summary: exceptionEvent.summary || eventDTO.summary,
                 description: exceptionEvent.description || eventDTO.description,
                 location: exceptionEvent.location || eventDTO.location,
+                ...exceptionDetails(exceptionVevent, eventDTO),
                 startDate: details.startDate.toJSDate(),
                 endDate: details.endDate.toJSDate(),
                 status: exceptionStatus ? String(exceptionStatus).toUpperCase() : eventDTO.status,
@@ -526,6 +577,7 @@ export function expandEvents(
               summary: moved.summary || eventDTO.summary,
               description: moved.description || eventDTO.description,
               location: moved.location || eventDTO.location,
+              ...exceptionDetails(exception, eventDTO),
               startDate: start,
               endDate: end,
               status: status ? String(status).toUpperCase() : eventDTO.status,
@@ -556,6 +608,19 @@ export function expandEvents(
   }
 
   return found;
+}
+
+/**
+ * The organizer, categories and link of an exception of a series: its own when it gives them, the series' otherwise,
+ * as for its summary, description and location
+ */
+function exceptionDetails(exception: ICAL.Component, series: EventDTO): EventDetails {
+  const own = readEventDetails(exception);
+  return {
+    organizer: own.organizer ?? series.organizer,
+    categories: own.categories.length > 0 ? own.categories : series.categories,
+    link: own.link ?? series.link,
+  };
 }
 
 /** Sort by start, then UID and URL, so that pages stay stable */

@@ -4,6 +4,15 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- `get_event` gives one event whole by its UID: its whole description, every attendee, its organizer, categories, link and the rule it repeats by. It finds the event with the server-side UID query that `update_event` uses, in every calendar the tools that read may see (the user's own with `DAV_CALENDARS=mine`), or in the calendar or group named.
+
+### Changed
+
+- `get_todays_schedule`, `get_events_in_range`, `get_next_event` and `search_events` show the organizer of each event, the rule a series repeats by on each of its occurrences, its categories and its link: the `URL` property, often where to register. A changed occurrence of a series shows its own, where it gives them.
+- The same tools show the description of each event, which `search_events` searched but never showed, cut after 500 characters with how many remain (an emoji counts as one): `get_event` gives it whole. The descriptions add 50 000 characters at most to a page of 100 events.
+
 ## [5.1.0] - 2026-12-13
 
 ### Added

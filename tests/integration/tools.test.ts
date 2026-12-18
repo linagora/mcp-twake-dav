@@ -77,11 +77,11 @@ describe('MCP Tool Registration', () => {
     await serverTransport.close();
   });
 
-  it('should register all 21 tools', async () => {
+  it('should register all 22 tools', async () => {
     const response = await client.listTools();
 
     expect(response.tools).toBeDefined();
-    expect(response.tools).toHaveLength(21);
+    expect(response.tools).toHaveLength(22);
   });
 
   it('should register tools with correct names', async () => {
@@ -97,6 +97,7 @@ describe('MCP Tool Registration', () => {
       'delete_contact',
       'delete_event',
       'get_contact_details',
+      'get_event',
       'get_events_in_range',
       'get_next_event',
       'get_todays_schedule',
@@ -354,6 +355,7 @@ describe('MCP Tool Registration', () => {
     const readToolNames = [
       'check_availability',
       'get_contact_details',
+      'get_event',
       'get_events_in_range',
       'get_next_event',
       'get_todays_schedule',
