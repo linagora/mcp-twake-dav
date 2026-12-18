@@ -4,6 +4,8 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-18
+
 ### Added
 
 - `get_event` gives one event whole by its UID: its whole description, every attendee, its organizer, categories, link and the rule it repeats by. It finds the event with the server-side UID query that `update_event` uses, in every calendar the tools that read may see (the user's own with `DAV_CALENDARS=mine`), or in the calendar or group named.
