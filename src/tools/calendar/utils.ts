@@ -20,7 +20,7 @@ import type { CalendarService, TimeRange } from '../../caldav/calendar-service.j
 import { CALENDAR_GROUPS, isAllCalendars, isCalendarGroup } from '../../caldav/access.js';
 import type { EventDTO, FreeBusyPeriod } from '../../types/dtos.js';
 import { addReadWarning, hasPartialRead } from '../../caldav/dav-fetch.js';
-import { transformCalendarObject } from '../../transformers/event.js';
+import { readEventDetails, transformCalendarObject, type EventDetails } from '../../transformers/event.js';
 import { expandRecurringEvent } from '../../transformers/recurrence.js';
 
 /**
@@ -212,7 +212,9 @@ function omittedAttendees(total: number): string {
  * Team Standup
  *   Mon Jan 30, 9:00 AM - 9:30 AM (Europe/Paris)
  *   at Conference Room A
+ *   Organizer: Pierre Dupont <pierre@example.com>
  *   Attendees: Pierre Dupont, Marie Martin
+ *   Repeats: FREQ=WEEKLY;BYDAY=MO
  *
  * @param event - EventDTO to format
  * @param userTimezone - Optional user timezone for display (e.g., "Europe/Paris")
@@ -249,6 +251,12 @@ export function formatEvent(event: EventDTO, userTimezone?: string, allAttendees
     lines.push(`  at ${event.location}`);
   }
 
+  // Who organizes it: its name and address, or the one it has
+  if (event.organizer) {
+    const { name, email } = event.organizer;
+    lines.push(`  Organizer: ${email && name !== email ? `${name} <${email}>` : name}`);
+  }
+
   // Line 5: Attendees with participation status (if present, indented)
   if (event.attendeeDetails && event.attendeeDetails.length > 0) {
     const attendeesList = event.attendeeDetails
@@ -264,6 +272,19 @@ export function formatEvent(event: EventDTO, userTimezone?: string, allAttendees
   } else if (event.attendees.length > 0) {
     // Fallback to simple attendee list if no details available
     lines.push(`  Attendees: ${event.attendees.slice(0, shownAttendees).join(', ')}${omitted(event.attendees.length)}`);
+  }
+
+  // The rule of the series, on each of its occurrences
+  if (event.recurrenceRule) {
+    lines.push(`  Repeats: ${event.recurrenceRule.replace(/^RRULE:/i, '')}`);
+  }
+
+  if (event.categories?.length) {
+    lines.push(`  Categories: ${event.categories.join(', ')}`);
+  }
+
+  if (event.link) {
+    lines.push(`  Link: ${event.link}`);
   }
 
   return lines.join('\n');
@@ -473,6 +494,7 @@ export function expandEvents(
                 summary: exceptionEvent.summary || eventDTO.summary,
                 description: exceptionEvent.description || eventDTO.description,
                 location: exceptionEvent.location || eventDTO.location,
+                ...exceptionDetails(exceptionVevent, eventDTO),
                 startDate: details.startDate.toJSDate(),
                 endDate: details.endDate.toJSDate(),
                 status: exceptionStatus ? String(exceptionStatus).toUpperCase() : eventDTO.status,
@@ -526,6 +548,7 @@ export function expandEvents(
               summary: moved.summary || eventDTO.summary,
               description: moved.description || eventDTO.description,
               location: moved.location || eventDTO.location,
+              ...exceptionDetails(exception, eventDTO),
               startDate: start,
               endDate: end,
               status: status ? String(status).toUpperCase() : eventDTO.status,
@@ -556,6 +579,19 @@ export function expandEvents(
   }
 
   return found;
+}
+
+/**
+ * The organizer, categories and link of an exception of a series: its own when it gives them, the series' otherwise,
+ * as for its summary, description and location
+ */
+function exceptionDetails(exception: ICAL.Component, series: EventDTO): EventDetails {
+  const own = readEventDetails(exception);
+  return {
+    organizer: own.organizer ?? series.organizer,
+    categories: own.categories.length > 0 ? own.categories : series.categories,
+    link: own.link ?? series.link,
+  };
 }
 
 /** Sort by start, then UID and URL, so that pages stay stable */

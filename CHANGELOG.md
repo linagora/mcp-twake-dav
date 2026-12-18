@@ -4,6 +4,10 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+
+- `get_todays_schedule`, `get_events_in_range`, `get_next_event` and `search_events` show the organizer of each event, the rule a series repeats by on each of its occurrences, its categories and its link: the `URL` property, often where to register. A changed occurrence of a series shows its own, where it gives them.
+
 ## [5.1.0] - 2026-12-13
 
 ### Added

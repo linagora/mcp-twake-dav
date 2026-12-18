@@ -8,8 +8,40 @@
 import ICAL from 'ical.js';
 import type { Logger } from 'pino';
 import type { DAVCalendarObject } from 'tsdav';
-import type { AttendeeInfo, EventDTO } from '../types/dtos.js';
+import type { AttendeeInfo, EventDTO, OrganizerInfo } from '../types/dtos.js';
 import { registerTimezones } from './timezone.js';
+
+/** What a VEVENT says of itself beyond its time and place: read for an event and for each exception of a series */
+export interface EventDetails {
+  organizer: OrganizerInfo | undefined;
+  categories: string[];
+  link: string | undefined;
+}
+
+/**
+ * The organizer of a VEVENT, its categories and its link
+ *
+ * @param vevent - a VEVENT component, of an event or of an exception of a series
+ */
+export function readEventDetails(vevent: ICAL.Component): EventDetails {
+  const organizerProp = vevent.getFirstProperty('organizer');
+  const cn = organizerProp?.getParameter('cn');
+  const address = organizerProp?.getFirstValue();
+  const email = typeof address === 'string' ? address.replace(/^mailto:/i, '') : '';
+  const name = typeof cn === 'string' && cn.trim() ? cn.trim() : email;
+  // CATEGORIES may come several times, each with several values
+  const categories = vevent
+    .getAllProperties('categories')
+    .flatMap((property) => property.getValues())
+    .map((value) => String(value).trim())
+    .filter(Boolean);
+  const link = vevent.getFirstPropertyValue('url');
+  return {
+    organizer: email || name ? { name, email } : undefined,
+    categories: [...new Set(categories)],
+    link: typeof link === 'string' && link.trim() ? link.trim() : undefined,
+  };
+}
 
 /**
  * Transform a CalDAV calendar object into a typed EventDTO
@@ -102,6 +134,7 @@ export function transformCalendarObject(
       location: event.location || undefined,
       attendees,
       attendeeDetails,
+      ...readEventDetails(vevent),
       timezone,
       status,
       isRecurring: !!recurrenceRule,

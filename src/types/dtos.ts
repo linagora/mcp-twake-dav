@@ -53,6 +53,15 @@ export interface EventDTO {
   /** Detailed attendee information including participation status */
   attendeeDetails: AttendeeInfo[];
 
+  /** Who organizes the event, from the ORGANIZER property */
+  organizer: OrganizerInfo | undefined;
+
+  /** The values of every CATEGORIES property, each once */
+  categories: string[];
+
+  /** The URL property of the event, often where to register or join (url is the CalDAV object's) */
+  link: string | undefined;
+
   /** Timezone ID from VTIMEZONE component if present */
   timezone: string | undefined;
 
