@@ -1,0 +1,116 @@
+/**
+ * Every calendar tool that takes a date reads it in French, or refuses it: a write must never land on
+ * a day the user did not name.
+ */
+
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import pino from 'pino';
+import { createDualClients } from '../../src/caldav/client.js';
+import { CalendarService } from '../../src/caldav/calendar-service.js';
+import { AddressBookService } from '../../src/caldav/addressbook-service.js';
+import { createServer } from '../../src/server.js';
+import type { Config } from '../../src/config/schema.js';
+import { calendarObjects, startFakeDav, type FakeDav } from '../helpers/fake-dav.js';
+
+const logger = pino({ level: 'silent' });
+
+/** A local time of December 2026, as iCalendar and CalDAV write it: 20261226T143000Z */
+const december = (day: number, hours: number, minutes = 0) =>
+  new Date(2026, 11, day, hours, minutes).toISOString().replace(/[-:]|\.\d{3}/g, '');
+
+const ical = (uid: string, start: string, rule = '') =>
+  `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:${start}\r\nDURATION:PT1H\r\n${rule}SUMMARY:${uid}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+
+describe('dates in French, in the calendar tools', () => {
+  let dav: FakeDav;
+  let client: Client;
+
+  beforeAll(async () => {
+    // Friday 25 December 2026, 20:00 local time
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 25, 20) });
+    dav = await startFakeDav();
+    // an address, which list_invitations matches the attendees against
+    const config = { DAV_URL: dav.url, DAV_AUTH_METHOD: 'basic', DAV_USERNAME: 'me@example.com', DAV_PASSWORD: 'p' } as Config;
+    const clients = await createDualClients(config, logger);
+    const server = createServer(new CalendarService(clients.caldav, logger, config), new AddressBookService(clients.carddav, logger), logger, undefined, undefined, undefined, { DAV_APPROVAL: 'client' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    client = new Client({ name: 'test', version: '1' }, { capabilities: {} });
+    await client.connect(clientTransport);
+    dav.handler = (req) => {
+      if (req.method === 'PUT') return { status: 204 };
+      if (req.method !== 'REPORT') return null;
+      return calendarObjects([
+        { href: '/calendars/u1/Perso/saturday.ics', ical: ical('saturday', december(26, 10)) },
+        { href: '/calendars/u1/Perso/tuesdays.ics', ical: ical('tuesdays', december(1, 10), 'RRULE:FREQ=WEEKLY\r\n') },
+      ]);
+    };
+  });
+
+  afterAll(async () => {
+    vi.useRealTimers();
+    await client.close();
+    await dav.close();
+  });
+
+  beforeEach(() => {
+    dav.requests.length = 0;
+  });
+
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    return { isError: result.isError ?? false, text: (result as { content: Array<{ text: string }> }).content[0].text };
+  };
+  const sent = (method: string) => dav.requests.filter((r) => r.method === method).map((r) => r.body).join('\n');
+
+  it.each<[string, Record<string, unknown>]>([
+    ['get_events_in_range', { when: 'demain' }],
+    ['search_events', { query: 'a', when: 'demain' }],
+  ])('%s finds the events of tomorrow', async (name, args) => {
+    const { text } = await call(name, args);
+    expect(text).toContain('UID: saturday');
+    expect(text).not.toContain('UID: tuesdays');
+  });
+
+  it.each<[string, (start: string, end: string) => Record<string, unknown>]>([
+    ['check_availability', (start, end) => ({ start, end })],
+    ['list_invitations', (start, end) => ({ timeRange: { start, end } })],
+  ])('%s asks for the times given, or for whole days', async (name, args) => {
+    expect(await call(name, args('demain à 14h30', 'lundi à 18h'))).toMatchObject({ isError: false });
+    expect(sent('REPORT')).toContain(`start="${december(26, 14, 30)}" end="${december(28, 18)}"`);
+    expect(await call(name, args('demain', 'lundi'))).toMatchObject({ isError: false });
+    expect(sent('REPORT')).toContain(`start="${december(26, 0)}" end="${december(29, 0)}"`);
+  });
+
+  it.each<[string, Record<string, unknown>, string[]]>([
+    ['create_event', { title: 'x', start: 'demain à 14h30', end: 'demain à 17h' }, [`DTSTART:${december(26, 14, 30)}`, `DTEND:${december(26, 17)}`]],
+    ['update_event', { uid: 'saturday', start: 'lundi à 9h', end: 'lundi à 10h' }, [`DTSTART:${december(28, 9)}`, `DTEND:${december(28, 10)}`]],
+    ['update_event', { uid: 'tuesdays', instanceDate: 'mardi à 10h', title: 'x' }, [`RECURRENCE-ID:${december(29, 10)}`]],
+    ['delete_event', { uid: 'tuesdays', instanceDate: 'mardi à 10h' }, [`EXDATE:${december(29, 10)}`]],
+  ])('%s writes the times given in %j', async (name, args, lines) => {
+    expect(await call(name, args)).toMatchObject({ isError: false });
+    for (const line of lines) expect(sent('PUT')).toContain(line);
+  });
+
+  // It is a Monday, and new Date() makes it 28 December 2001
+  const wrong = 'mardi 28 decembre';
+  it.each<[string, Record<string, unknown>]>([
+    ['get_events_in_range', { when: wrong }],
+    ['search_events', { query: 'a', when: wrong }],
+    ['check_availability', { start: wrong, end: 'demain' }],
+    ['check_availability', { start: 'demain', end: wrong }],
+    ['list_invitations', { timeRange: { start: wrong, end: 'demain' } }],
+    ['create_event', { title: 'x', start: wrong, end: 'demain' }],
+    ['update_event', { uid: 'saturday', start: wrong }],
+    ['update_event', { uid: 'saturday', end: wrong }],
+    ['update_event', { uid: 'tuesdays', instanceDate: wrong, title: 'x' }],
+    ['delete_event', { uid: 'tuesdays', instanceDate: wrong }],
+  ])('%s refuses the wrong day in %j', async (name, args) => {
+    const { isError, text } = await call(name, args);
+    expect(isError).toBe(true);
+    expect(text).toContain(wrong);
+    expect(sent('PUT')).toBe('');
+  });
+});

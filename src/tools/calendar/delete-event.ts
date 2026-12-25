@@ -7,12 +7,11 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Logger } from 'pino';
-import * as chrono from 'chrono-node';
 import type { CalendarService } from '../../caldav/calendar-service.js';
 import { ConflictError } from '../../errors.js';
 import { addExdateToEvent } from '../../transformers/event-builder.js';
 import { approverFor } from '../../approval.js';
-import { defaultCalendarText } from './utils.js';
+import { defaultCalendarText, parseMoment } from './utils.js';
 
 
 /** True when the event is a recurring series or an occurrence of one. */
@@ -106,22 +105,15 @@ export function registerDeleteEventTool(
             };
           }
 
-          // Parse instanceDate using chrono-node
-          const chronoDate = chrono.parseDate(params.instanceDate);
-          let parsedInstanceDate: Date;
-          if (chronoDate) {
-            parsedInstanceDate = chronoDate;
-          } else {
-            parsedInstanceDate = new Date(params.instanceDate);
-            if (isNaN(parsedInstanceDate.getTime())) {
-              return {
-                content: [{
-                  type: 'text' as const,
-                  text: `Could not parse instanceDate: "${params.instanceDate}". Use natural language (e.g., "Friday", "next Tuesday") or ISO 8601 format.`,
-                }],
-                isError: true,
-              };
-            }
+          const parsedInstanceDate = parseMoment(params.instanceDate);
+          if (!parsedInstanceDate) {
+            return {
+              content: [{
+                type: 'text' as const,
+                text: `Could not parse instanceDate: "${params.instanceDate}". Use natural language (e.g., "Friday", "next Tuesday") or ISO 8601 format.`,
+              }],
+              isError: true,
+            };
           }
 
           // Add EXDATE to master event (does NOT delete the resource)

@@ -4,6 +4,10 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- The calendar tools read dates and times in French: "demain", "mardi prochain à 10h", "le 6 janvier", "dans deux semaines", or "du 5 au 9 janvier" where a tool takes a period. They refused most of them and misread others without a word: `create_event` took "demain 14:30" for today and "5 janvier" for 5 January 2001, and `get_events_in_range` took "mardi 5 janvier à 10h" for a time 10 hours from now. An expression in French is now read whole or refused. English and ISO 8601 dates are read as before.
+
 ## [5.2.0] - 2026-12-18
 
 ### Added

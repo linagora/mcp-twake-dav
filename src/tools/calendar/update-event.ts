@@ -11,10 +11,9 @@ import type { Logger } from 'pino';
 import type { CalendarService } from '../../caldav/calendar-service.js';
 import { ConflictError } from '../../errors.js';
 import { updateICalString, createExceptionVevent } from '../../transformers/event-builder.js';
-import * as chrono from 'chrono-node';
 import ICAL from 'ical.js';
 import { approverFor } from '../../approval.js';
-import { defaultCalendarText } from './utils.js';
+import { defaultCalendarText, parseMoment } from './utils.js';
 
 
 /** True when the event is a recurring series or an occurrence of one. */
@@ -121,44 +120,32 @@ export function registerUpdateEventTool(
         let newEndDate: Date | undefined;
 
         if (params.start !== undefined) {
-          // Try chrono-node first, then fallback to Date constructor
-          const chronoStart = chrono.parseDate(params.start);
-          if (chronoStart) {
-            newStartDate = chronoStart;
-          } else {
-            newStartDate = new Date(params.start);
-            if (isNaN(newStartDate.getTime())) {
-              return {
-                content: [
-                  {
-                    type: 'text' as const,
-                    text: `Could not parse start date: "${params.start}". Please use natural language (e.g., "tomorrow at 2pm") or ISO 8601 format.`,
-                  },
-                ],
-                isError: true,
-              };
-            }
+          newStartDate = parseMoment(params.start) ?? undefined;
+          if (!newStartDate) {
+            return {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: `Could not parse start date: "${params.start}". Please use natural language (e.g., "tomorrow at 2pm") or ISO 8601 format.`,
+                },
+              ],
+              isError: true,
+            };
           }
         }
 
         if (params.end !== undefined) {
-          // Try chrono-node first, then fallback to Date constructor
-          const chronoEnd = chrono.parseDate(params.end);
-          if (chronoEnd) {
-            newEndDate = chronoEnd;
-          } else {
-            newEndDate = new Date(params.end);
-            if (isNaN(newEndDate.getTime())) {
-              return {
-                content: [
-                  {
-                    type: 'text' as const,
-                    text: `Could not parse end date: "${params.end}". Please use natural language (e.g., "tomorrow at 2pm") or ISO 8601 format.`,
-                  },
-                ],
-                isError: true,
-              };
-            }
+          newEndDate = parseMoment(params.end) ?? undefined;
+          if (!newEndDate) {
+            return {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: `Could not parse end date: "${params.end}". Please use natural language (e.g., "tomorrow at 2pm") or ISO 8601 format.`,
+                },
+              ],
+              isError: true,
+            };
           }
         }
 
@@ -205,22 +192,15 @@ export function registerUpdateEventTool(
             };
           }
 
-          // Parse instanceDate using chrono-node
-          const chronoInstanceDate = chrono.parseDate(params.instanceDate);
-          let parsedInstanceDate: Date;
-          if (chronoInstanceDate) {
-            parsedInstanceDate = chronoInstanceDate;
-          } else {
-            parsedInstanceDate = new Date(params.instanceDate);
-            if (isNaN(parsedInstanceDate.getTime())) {
-              return {
-                content: [{
-                  type: 'text' as const,
-                  text: `Could not parse instanceDate: "${params.instanceDate}". Use natural language (e.g., "Tuesday", "next Friday") or ISO 8601 format.`,
-                }],
-                isError: true,
-              };
-            }
+          const parsedInstanceDate = parseMoment(params.instanceDate);
+          if (!parsedInstanceDate) {
+            return {
+              content: [{
+                type: 'text' as const,
+                text: `Could not parse instanceDate: "${params.instanceDate}". Use natural language (e.g., "Tuesday", "next Friday") or ISO 8601 format.`,
+              }],
+              isError: true,
+            };
           }
 
           // Build changes object for exception

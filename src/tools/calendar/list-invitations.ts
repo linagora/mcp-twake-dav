@@ -10,6 +10,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Logger } from 'pino';
 import type { CalendarService } from '../../caldav/calendar-service.js';
 import * as chrono from 'chrono-node';
+import { isFrench, readFrenchMoment } from './french-dates.js';
 
 /**
  * Register the list_invitations tool
@@ -52,8 +53,12 @@ export function registerListInvitationsTool(
         // Parse time range if provided
         let timeRange: { start: string; end: string } | undefined;
         if (params.timeRange) {
-          const startDate = chrono.parseDate(params.timeRange.start);
-          const endDate = chrono.parseDate(params.timeRange.end);
+          // not parseMoment(): it reads "week 3" as 1 March 2001, and no invitation would be pending then
+          const now = new Date();
+          const read = (text: string, side: 'from' | 'to') =>
+            isFrench(text) ? readFrenchMoment(text, now, side) : chrono.parseDate(text, now);
+          const startDate = read(params.timeRange.start, 'from');
+          const endDate = read(params.timeRange.end, 'to');
 
           if (startDate && endDate) {
             timeRange = {
