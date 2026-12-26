@@ -97,3 +97,64 @@ export function expandRecurringEvent(
 
   return occurrences;
 }
+
+/**
+ * A time as a property of one occurrence, in the form its series gives its own: a date, a time in UTC, or a local
+ * time with the same TZID. In another form than the DTSTART, an EXDATE or a RECURRENCE-ID names no occurrence, and
+ * Twake Calendar's server may refuse it.
+ *
+ * @param model - The property of the series to follow: its DTSTART, or its DTEND for an end
+ */
+export function propertyLike(model: ICAL.Property, name: 'exdate' | 'recurrence-id' | 'dtstart' | 'dtend', time: ICAL.Time): ICAL.Property {
+  const property = new ICAL.Property(name);
+  const local = time.convertToZone((model.getFirstValue() as ICAL.Time).zone);
+  // for some hours around a change of the clocks, ical.js gives a time in UTC the wrong local time: it then stays in UTC
+  if (local.compare(time) !== 0) {
+    property.setValue(time.convertToZone(ICAL.Timezone.utcTimezone));
+    return property;
+  }
+  property.setValue(local);
+  // from the property, not from the zone: ical.js reads a TZID the file does not define as a floating time
+  const tzid = model.getFirstParameter('tzid');
+  if (tzid) property.setParameter('tzid', tzid);
+  return property;
+}
+
+/** The slot an exception replaces: its RECURRENCE-ID, on the clock of its series when it has no time zone */
+export function slotOf(exception: ICAL.Component, master: ICAL.Component): ICAL.Time {
+  const recurrenceId = exception.getFirstPropertyValue('recurrence-id') as ICAL.Time;
+  if (hasZone(recurrenceId)) return recurrenceId;
+  const start = master.getFirstPropertyValue('dtstart') as ICAL.Time;
+  return recurrenceId.convertToZone(lacksUtc(exception, master) ? ICAL.Timezone.utcTimezone : start.zone);
+}
+
+/** Give the times of an exception the time zone that versions 3.0 to 5.2.0 of this server left out */
+export function restoreUtc(exception: ICAL.Component, master: ICAL.Component): void {
+  if (!lacksUtc(exception, master)) return;
+  const recurrenceId = propertyLike(master.getFirstProperty('dtstart')!, 'recurrence-id', slotOf(exception, master));
+  exception.removeAllProperties('recurrence-id');
+  exception.addProperty(recurrenceId);
+  for (const name of ['dtstart', 'dtend']) {
+    const property = exception.getFirstProperty(name);
+    property?.setValue((property.getFirstValue() as ICAL.Time).convertToZone(ICAL.Timezone.utcTimezone));
+  }
+}
+
+/**
+ * Whether an exception is in UTC without saying so: in a series with a time zone, versions 3.0 to 5.2.0 of this
+ * server wrote all its times without the "Z". Twake Calendar's server reads them in UTC, ical.js on the clock of
+ * this process.
+ */
+function lacksUtc(exception: ICAL.Component, master: ICAL.Component): boolean {
+  return hasZone(master.getFirstPropertyValue('dtstart') as ICAL.Time) && ['recurrence-id', 'dtstart', 'dtend'].every((name) => {
+    const property = exception.getFirstProperty(name);
+    if (!property) return true;
+    const time = property.getFirstValue() as ICAL.Time;
+    return !time.isDate && !hasZone(time) && !property.getFirstParameter('tzid');
+  });
+}
+
+/** Whether ical.js knows the time zone of a time: not that of a date, nor one its file does not define */
+function hasZone(time: ICAL.Time): boolean {
+  return time.zone !== ICAL.Timezone.localTimezone;
+}

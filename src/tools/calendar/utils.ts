@@ -21,7 +21,7 @@ import { CALENDAR_GROUPS, isAllCalendars, isCalendarGroup } from '../../caldav/a
 import type { EventDTO, FreeBusyPeriod } from '../../types/dtos.js';
 import { addReadWarning, hasPartialRead } from '../../caldav/dav-fetch.js';
 import { readEventDetails, transformCalendarObject, type EventDetails } from '../../transformers/event.js';
-import { expandRecurringEvent } from '../../transformers/recurrence.js';
+import { expandRecurringEvent, restoreUtc, slotOf } from '../../transformers/recurrence.js';
 import { isFrench, readFrenchDays, readFrenchMoment } from './french-dates.js';
 
 /**
@@ -459,15 +459,18 @@ export function expandEvents(
           continue;
         }
 
-        // Collect all VEVENT exceptions (those with RECURRENCE-ID)
+        // Collect all VEVENT exceptions (those with RECURRENCE-ID), by the key of the slot they replace: malformed
+        // data may hold several for one slot, and the last one counts
         // This handles cancelled instances (STATUS=CANCELLED) that use RECURRENCE-ID instead of EXDATE
-        const allVevents = comp.getAllSubcomponents('vevent');
-        const exceptions = allVevents.filter(
-          (v: ICAL.Component) => v.hasProperty('recurrence-id')
-        );
+        const exceptions = new Map<string, ICAL.Component>();
+        for (const exception of comp.getAllSubcomponents('vevent')) {
+          if (!exception.hasProperty('recurrence-id')) continue;
+          restoreUtc(exception, vevent);
+          exceptions.set(`${eventDTO.uid}|${slotOf(exception, vevent).toJSDate().toISOString()}`, exception);
+        }
 
         // Create ICAL.Event with explicit exceptions
-        const icalEvent = new ICAL.Event(vevent, { exceptions });
+        const icalEvent = new ICAL.Event(vevent, { exceptions: [...exceptions.values()] });
 
         // The slots this copy excluded: another calendar's copy of the series must not list them
         for (const exdate of vevent.getAllProperties('exdate')) {
@@ -491,16 +494,9 @@ export function expandEvents(
         if (expanded.length > MAX_OCCURRENCES_PER_SERIES && !options.earliestOnly) {
           addReadWarning(`The series ${eventDTO.uid} has more than ${MAX_OCCURRENCES_PER_SERIES} occurrences in this range, and the later ones are not listed.`);
         }
-        const occurrenceEndOf = (occurrence: Date): Date => {
-          if (!eventDTO.allDay) return new Date(occurrence.getTime() + duration);
-          // calendar days, so a span crossing a DST change still ends at midnight
-          const end = new Date(occurrence.getTime());
-          end.setDate(end.getDate() + Math.round(duration / 86400000));
-          return end;
-        };
         const overlaps = (start: Date, end: Date) => (end > startDate || start >= startDate) && start < endDate;
-        // the exceptions this range lists through the occurrence they belong to, by RECURRENCE-ID
-        const listed = new Set<string>();
+        // the exceptions this range lists through the occurrence they belong to
+        const listed = new Set<ICAL.Component>();
 
         // Create EventDTO for each occurrence (preserving original fields, updating dates)
         for (const occurrenceTime of occurrences) {
@@ -528,11 +524,10 @@ export function expandEvents(
             // For non-cancelled exceptions, use the exception's dates and summary
             const exceptionEvent = details.item;
             if (!overlaps(details.startDate.toJSDate(), details.endDate.toJSDate())) continue;
-            // by RECURRENCE-ID rather than by component: malformed data may hold two exceptions for
-            // one slot, and the second pass must not add either of them again
-            listed.add((exceptionVevent.getFirstPropertyValue('recurrence-id') as ICAL.Time).toString());
+            listed.add(exceptionVevent);
             found.push({
               key: `${eventDTO.uid}|${occurrenceDate.toISOString()}`,
+              slot: occurrenceTime,
               exception: true,
               event: {
                 ...eventDTO,
@@ -542,16 +537,18 @@ export function expandEvents(
                 ...exceptionDetails(exceptionVevent, eventDTO),
                 startDate: details.startDate.toJSDate(),
                 endDate: details.endDate.toJSDate(),
+                allDay: details.startDate.isDate,
                 status: exceptionStatus ? String(exceptionStatus).toUpperCase() : eventDTO.status,
               },
             });
           } else {
             // Normal occurrence (no exception)
-            const occurrenceEnd = occurrenceEndOf(occurrenceDate);
+            const occurrenceEnd = endAfter(occurrenceDate, duration, eventDTO.allDay);
             if (!overlaps(occurrenceDate, occurrenceEnd)) continue;
 
             found.push({
               key: `${eventDTO.uid}|${occurrenceDate.toISOString()}`,
+              slot: occurrenceTime,
               event: {
                 ...eventDTO,
                 startDate: occurrenceDate,
@@ -567,26 +564,25 @@ export function expandEvents(
         // Only the exceptions the loop above did not list are added, whatever their slot. The others,
         // cancelled or moved out of the range, leave a cancellation of their slot: a copy of the series on
         // another calendar that lacks the exception must not list the occurrence there.
-        for (const exception of exceptions) {
-          const recurrenceId = exception.getFirstPropertyValue('recurrence-id') as ICAL.Time | null;
-          if (!recurrenceId || listed.has(recurrenceId.toString())) continue;
-          const slot = `${eventDTO.uid}|${recurrenceId.toJSDate().toISOString()}`;
+        for (const [key, exception] of exceptions) {
+          if (listed.has(exception)) continue;
           const status = exception.getFirstPropertyValue('status');
           if (status && String(status).toUpperCase() === 'CANCELLED') {
-            found.push({ key: slot, cancelled: true });
+            found.push({ key, cancelled: true });
             continue;
           }
           const moved = new ICAL.Event(exception);
           const start = moved.startDate.toJSDate();
           const end = moved.endDate.toJSDate();
           if (!overlaps(start, end)) {
-            found.push({ key: slot, cancelled: true });
+            found.push({ key, cancelled: true });
             continue;
           }
           // keyed by its slot, the RECURRENCE-ID, like the exceptions of the loop above: a copy of the
           // series on another calendar that lacks this exception collapses with it, and this one wins
           found.push({
-            key: slot,
+            key,
+            slot: slotOf(exception, vevent),
             exception: true,
             event: {
               ...eventDTO,
@@ -596,6 +592,7 @@ export function expandEvents(
               ...exceptionDetails(exception, eventDTO),
               startDate: start,
               endDate: end,
+              allDay: moved.startDate.isDate,
               status: status ? String(status).toUpperCase() : eventDTO.status,
             },
           });
@@ -624,6 +621,15 @@ export function expandEvents(
   }
 
   return found;
+}
+
+/** The end of an event that lasts so many milliseconds from its start */
+export function endAfter(start: Date, duration: number, allDay: boolean): Date {
+  if (!allDay) return new Date(start.getTime() + duration);
+  // calendar days, so a span crossing a DST change still ends at midnight
+  const end = new Date(start.getTime());
+  end.setDate(end.getDate() + Math.round(duration / 86400000));
+  return end;
 }
 
 /**
@@ -678,6 +684,8 @@ export type FoundEvent =
   | {
     /** the UID and the slot the series gives the occurrence, which two copies agree on */
     key: string;
+    /** that slot, for an occurrence of a series: what a RECURRENCE-ID or an EXDATE names it by */
+    slot?: ICAL.Time;
     event: EventDTO;
     /** this occurrence was replaced by a RECURRENCE-ID exception: its version wins over a plain copy */
     exception?: boolean;
@@ -699,6 +707,11 @@ export type FoundEvent =
  * @returns every event once, an occurrence at a time
  */
 export function deduplicateEvents(found: FoundEvent[], logger: Logger): EventDTO[] {
+  return listedOnce(found, logger).map(({ event }) => event);
+}
+
+/** What deduplicateEvents keeps, each event still with its key and its slot */
+export function listedOnce(found: FoundEvent[], logger: Logger): Exclude<FoundEvent, { cancelled: true }>[] {
   const unique = new Map<string, FoundEvent>();
   for (const entry of found) {
     const seen = unique.get(entry.key);
@@ -718,9 +731,7 @@ export function deduplicateEvents(found: FoundEvent[], logger: Logger): EventDTO
     logger.debug({ key: entry.key, url: entry.event?.url }, 'Skipping an event another calendar already lists');
   }
   // the cancellations have done their work: they are not events
-  const events: EventDTO[] = [];
-  for (const entry of unique.values()) if (!entry.cancelled) events.push(entry.event);
-  return events;
+  return [...unique.values()].filter((entry) => !entry.cancelled);
 }
 
 export const DEFAULT_EVENT_LIMIT = 50;

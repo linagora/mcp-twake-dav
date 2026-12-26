@@ -403,6 +403,55 @@ END:VCALENDAR`;
       expect(events).toHaveLength(2);
     });
 
+    // For some hours around a change of the clocks, ical.js gives a time in UTC the wrong local time
+    it.each([
+      ['in UTC', '20261101T023000Z'],
+      ['without a time zone', '20261031T223000'],
+    ])('is not listed when one copy moved it out of the range, the evening before the clocks change (RECURRENCE-ID %s)', (_form, slot) => {
+      const evenings = (moved: string) => `BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VTIMEZONE
+TZID:America/New_York
+BEGIN:STANDARD
+DTSTART:20071104T020000
+RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+END:STANDARD
+BEGIN:DAYLIGHT
+DTSTART:20070311T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU
+TZOFFSETFROM:-0500
+TZOFFSETTO:-0400
+END:DAYLIGHT
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:evening@example.com
+DTSTAMP:20260101T000000Z
+DTSTART;TZID=America/New_York:20261030T223000
+DTEND;TZID=America/New_York:20261030T230000
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Evening
+END:VEVENT
+${moved}END:VCALENDAR`;
+      const moved = `BEGIN:VEVENT
+UID:evening@example.com
+DTSTAMP:20260102T000000Z
+RECURRENCE-ID:${slot}
+DTSTART;TZID=America/New_York:20261120T223000
+DTEND;TZID=America/New_York:20261120T230000
+SUMMARY:Evening
+END:VEVENT
+`;
+      const events = getEventsWithRecurrenceExpansion(
+        [at('https://dav.example.com/calendars/u1/mine/s.ics', evenings(moved)), at('https://dav.example.com/calendars/u1/team/s.ics', evenings(''))],
+        { start: '2026-10-30T00:00:00Z', end: '2026-11-03T00:00:00Z' },
+        logger
+      );
+
+      expect(starts(events)).toEqual(['2026-10-31T02:30:00.000Z', '2026-11-02T03:30:00.000Z']);
+    });
+
     it('is not listed by a search either: the cancellation survives the filter', () => {
       const [, cancelledSecond] = both(cancelled);
       const found = searchEventsByKeyword(expandEvents(cancelledSecond, range, logger), 'daily');

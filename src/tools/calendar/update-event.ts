@@ -13,6 +13,7 @@ import { ConflictError } from '../../errors.js';
 import { updateICalString, createExceptionVevent } from '../../transformers/event-builder.js';
 import ICAL from 'ical.js';
 import { approverFor } from '../../approval.js';
+import { findOccurrence, newTimes } from './occurrence.js';
 import { defaultCalendarText, parseMoment } from './utils.js';
 
 
@@ -149,8 +150,11 @@ export function registerUpdateEventTool(
           }
         }
 
+        // The times of one occurrence are checked once it is found
+        const wholeEvent = params.instanceDate === undefined;
+
         // Validate: if start is updated but end is not, check that new start is not after existing end
-        if (newStartDate !== undefined && newEndDate === undefined) {
+        if (wholeEvent && newStartDate !== undefined && newEndDate === undefined) {
           if (newStartDate > event.endDate) {
             return {
               content: [
@@ -165,7 +169,7 @@ export function registerUpdateEventTool(
         }
 
         // Validate: if both start and end are updated, check that end is after start
-        if (newStartDate !== undefined && newEndDate !== undefined) {
+        if (wholeEvent && newStartDate !== undefined && newEndDate !== undefined) {
           if (newEndDate <= newStartDate) {
             return {
               content: [
@@ -192,69 +196,27 @@ export function registerUpdateEventTool(
             };
           }
 
-          const parsedInstanceDate = parseMoment(params.instanceDate);
-          if (!parsedInstanceDate) {
-            return {
-              content: [{
-                type: 'text' as const,
-                text: `Could not parse instanceDate: "${params.instanceDate}". Use natural language (e.g., "Tuesday", "next Friday") or ISO 8601 format.`,
-              }],
-              isError: true,
-            };
+          const occurrence = findOccurrence(event, params.instanceDate, approverFor(server), logger);
+          if (typeof occurrence === 'string') {
+            return { content: [{ type: 'text' as const, text: occurrence }], isError: true };
           }
-
-          // Build changes object for exception
-          const exceptionChanges: {
-            title?: string;
-            start?: Date;
-            end?: Date;
-            description?: string;
-            location?: string;
-          } = {};
-
-          if (params.title !== undefined) {
-            exceptionChanges.title = params.title;
+          const times = newTimes(occurrence.event, newStartDate, newEndDate, approverFor(server));
+          if (typeof times === 'string') {
+            return { content: [{ type: 'text' as const, text: times }], isError: true };
           }
-          if (newStartDate !== undefined) {
-            exceptionChanges.start = newStartDate;
-          }
-          if (newEndDate !== undefined) {
-            exceptionChanges.end = newEndDate;
-          }
-          if (params.description !== undefined) {
-            exceptionChanges.description = params.description;
-          }
-          if (params.location !== undefined) {
-            exceptionChanges.location = params.location;
-          }
+          const { allDay } = occurrence.event;
+          const startsOn = times.start && approverFor(server).date(times.start, allDay);
+          // the last of whole days, as the tools list them, not the day after
+          const endsOn = times.end && approverFor(server).date(allDay ? new Date(+times.end - 1) : times.end, allDay);
 
           // Create exception VEVENT (cloneAlarms defaults to true - RINST-03)
+          const { title, description, location } = params;
           const updatedICalString = createExceptionVevent(
             event._raw,
-            parsedInstanceDate,
-            exceptionChanges
+            occurrence.slot,
+            { title, description, location, ...times }
             // cloneAlarms: true is the default - preserves VALARMs from master
           );
-
-          // VALARM verification (RINST-03 defensive check)
-          const jCalData = ICAL.parse(updatedICalString);
-          const comp = new ICAL.Component(jCalData);
-          const vevents = comp.getAllSubcomponents('vevent');
-
-          // Find master and exception
-          const masterVevent = vevents.find(v => !v.getFirstProperty('recurrence-id'));
-          const exceptionVevent = vevents.find(v => v.getFirstProperty('recurrence-id'));
-
-          if (masterVevent && exceptionVevent) {
-            const masterAlarmCount = masterVevent.getAllSubcomponents('valarm').length;
-            const exceptionAlarmCount = exceptionVevent.getAllSubcomponents('valarm').length;
-            if (masterAlarmCount > 0 && exceptionAlarmCount !== masterAlarmCount) {
-              logger.warn(
-                { masterAlarmCount, exceptionAlarmCount },
-                'VALARM count mismatch - alarms may not have been cloned correctly'
-              );
-            }
-          }
 
           // Check for attendees and prepare warning
           let attendeeWarning = '';
@@ -267,11 +229,11 @@ export function registerUpdateEventTool(
             action: 'update_occurrence',
             details: [
               ['event', approverFor(server).eventLine(event)],
-              ['occurrence', approverFor(server).date(parsedInstanceDate, event.allDay)],
+              ['occurrence', occurrence.start],
               ['changes', [
                 params.title !== undefined ? `title → ${params.title}` : undefined,
-                newStartDate !== undefined ? `start → ${approverFor(server).date(newStartDate)}` : undefined,
-                newEndDate !== undefined ? `end → ${approverFor(server).date(newEndDate)}` : undefined,
+                startsOn !== undefined ? `start → ${startsOn}` : undefined,
+                endsOn !== undefined ? `end → ${endsOn}` : undefined,
                 params.location !== undefined ? `location → ${params.location}` : undefined,
                 params.description !== undefined ? `description → ${params.description}` : undefined,
               ].filter(Boolean).join('\n')],
@@ -287,11 +249,11 @@ export function registerUpdateEventTool(
           if (params.title !== undefined) {
             changedFields.push(`title: "${params.title}"`);
           }
-          if (params.start !== undefined) {
-            changedFields.push(`start: ${newStartDate!.toLocaleString()}`);
+          if (startsOn !== undefined) {
+            changedFields.push(`start: ${startsOn}`);
           }
-          if (params.end !== undefined) {
-            changedFields.push(`end: ${newEndDate!.toLocaleString()}`);
+          if (endsOn !== undefined) {
+            changedFields.push(`end: ${endsOn}`);
           }
           if (params.description !== undefined) {
             changedFields.push(`description: "${params.description}"`);
@@ -301,14 +263,14 @@ export function registerUpdateEventTool(
           }
 
           logger.info(
-            { uid: params.uid, instanceDate: parsedInstanceDate.toISOString(), changes: changedFields },
+            { uid: params.uid, instanceDate: occurrence.start, changes: changedFields },
             'Single occurrence modified (exception created)'
           );
 
           return {
             content: [{
               type: 'text' as const,
-              text: `Occurrence modified: ${event.summary} on ${parsedInstanceDate.toLocaleDateString()}\nChanges: ${changedFields.join(', ')}\n\nOnly this occurrence was updated; the rest of the series is unchanged.${attendeeWarning}`,
+              text: `Occurrence modified: ${occurrence.event.summary} on ${occurrence.start}\nChanges: ${changedFields.join(', ')}\n\nOnly this occurrence was updated; the rest of the series is unchanged.${attendeeWarning}`,
             }],
           };
         }
