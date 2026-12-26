@@ -25,7 +25,7 @@ describe('get_events_in_range', () => {
   ])('answers: %s (%s)', async (_, rule, day) => {
     const { call } = await held.open(event(`:${day}T090000Z`, `RRULE:${rule}`));
     expect(await call('get_events_in_range', { when: '2027-01-10 to 2027-02-10' }))
-      .toMatchObject({ isError: false, text: expect.stringContaining('The recurring event point could not be expanded.') });
+      .toMatchObject({ isError: false, text: expect.stringContaining('The rule of the series "Point" (point) could not be followed') });
     // A second at most, and more on a busy machine
   }, 60_000);
 
@@ -55,8 +55,8 @@ describe('get_events_in_range', () => {
 describe('the tools that change a series', () => {
   it.each([
     ['update_event', { start: '2027-01-13T10:00:00+01:00' }, 'ask the user to change it in the Twake Calendar web app.'],
-    ['update_event', { start: '2027-01-13T10:00:00+01:00', instanceDate: '2027-01-12' }, 'No occurrence of "Point"'],
-    ['delete_event', { instanceDate: '2027-01-12' }, 'No occurrence of "Point"'],
+    ['update_event', { start: '2027-01-14T10:00:00+01:00', instanceDate: '2027-01-13' }, 'No occurrence of "Point"'],
+    ['delete_event', { instanceDate: '2027-01-13' }, 'No occurrence of "Point"'],
   ])('answer when its rule gives no date: %s %o', async (tool, args, answer) => {
     const { call } = await held.open(NO_DATE);
     expect(await call(tool, { uid: 'point', ...args })).toMatchObject({ isError: true, text: expect.stringContaining(answer) });

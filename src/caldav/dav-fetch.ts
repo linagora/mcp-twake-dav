@@ -13,29 +13,29 @@ import { DavHttpError, DavNetworkError, DavTimeoutError, DavWriteUnknownError } 
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 
-const toolCall = new AsyncLocalStorage<{ signal: AbortSignal; warnings: string[] }>();
+const toolCall = new AsyncLocalStorage<{ signal: AbortSignal; warnings: Set<string> }>();
 
 /**
  * Requests sent while `fn` runs are cancelled when `signal` aborts, and what they
  * could not read is added to the result of the tool.
  */
 export async function runToolCall<T extends { content: unknown[] }>(signal: AbortSignal, fn: () => T | Promise<T>): Promise<T> {
-  const call = { signal, warnings: [] };
+  const call = { signal, warnings: new Set<string>() };
   const result = await toolCall.run(call, fn);
-  if (call.warnings.length > 0) {
-    result.content.push({ type: 'text', text: `Warning: this result is incomplete. ${call.warnings.join(' ')}` });
+  if (call.warnings.size > 0) {
+    result.content.push({ type: 'text', text: `Warning: this result is incomplete. ${[...call.warnings].join(' ')}` });
   }
   return result;
 }
 
-/** Tell the model, next to the result, about something this tool call could not read. */
+/** Tell the model, next to the result and once, about something this tool call could not read, even if it read it twice. */
 export function addReadWarning(warning: string): void {
-  toolCall.getStore()?.warnings.push(warning);
+  toolCall.getStore()?.warnings.add(warning);
 }
 
 /** A partial read must not be kept as if it were the whole collection. */
 export function hasPartialRead(): boolean {
-  return (toolCall.getStore()?.warnings.length ?? 0) > 0;
+  return (toolCall.getStore()?.warnings.size ?? 0) > 0;
 }
 
 const CDATA = /<!\[CDATA\[[\s\S]*?\]\]>/g;

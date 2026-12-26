@@ -505,7 +505,7 @@ export function addExdateToEvent(raw: string, slot: ICAL.Time): string {
 
   // An exception may stand on a slot its series does not give: there is then nothing more to exclude
   const at = slot.toJSDate();
-  const [given] = expandRecurringEvent(vevent, { startDate: at, maxDate: at });
+  const { occurrences: [given] } = expandRecurringEvent(vevent, { startDate: at, maxDate: at });
   if (given) vevent.addProperty(propertyLike(vevent.getFirstProperty('dtstart')!, 'exdate', given));
   markChanged(vevent);
 

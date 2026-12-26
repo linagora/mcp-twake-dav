@@ -31,6 +31,16 @@ export interface RecurrenceOptions {
   startDate?: Date;
 }
 
+export interface Expansion {
+  /**
+   * The occurrences, as ICAL.Time: the frame of the series is kept, which a JavaScript Date loses around a
+   * daylight-saving change (02:30 read back as 03:30)
+   */
+  occurrences: ICAL.Time[];
+  /** Why the rule could not be followed: the occurrences are then the start of the series and the dates added to its rule */
+  ruleError?: unknown;
+}
+
 /**
  * Expand a recurring event into individual occurrence dates
  *
@@ -43,13 +53,11 @@ export interface RecurrenceOptions {
  *
  * @param vevent - ICAL.Component for a VEVENT
  * @param options - Expansion options (maxOccurrences, maxDate, startDate)
- * @returns Array of occurrences, as ICAL.Time: the frame of the series is kept, which a JavaScript Date
- *   loses around a daylight-saving change (02:30 read back as 03:30)
  */
 export function expandRecurringEvent(
   vevent: ICAL.Component,
   options?: RecurrenceOptions
-): ICAL.Time[] {
+): Expansion {
   // Destructure options with defaults
   const maxOccurrences = options?.maxOccurrences ?? 100;
   const maxDate =
@@ -60,43 +68,88 @@ export function expandRecurringEvent(
   const dtstart = vevent.getFirstPropertyValue('dtstart');
   if (!dtstart) {
     // No DTSTART - cannot expand, return empty array
-    return [];
+    return { occurrences: [] };
   }
 
   // Type assertion: ical.js types are incomplete, but dtstart should be ICAL.Time
   const dtstartTime = dtstart as ICAL.Time;
 
-  // Create RecurExpansion instance
-  // This iterates through occurrences starting from DTSTART
-  const expand = new ICAL.RecurExpansion({
-    component: vevent,
-    dtstart: dtstartTime,
-  });
-
-  const occurrences: ICAL.Time[] = [];
-  let count = 0;
-  let next;
+  const isExcluded = exclusionsOf(vevent);
 
   // Iterate through occurrences until limits reached
-  while ((next = expand.next()) && count < maxOccurrences) {
-    const jsDate = next.toJSDate();
+  const withinLimits = (times: Iterable<ICAL.Time>): ICAL.Time[] => {
+    const occurrences: ICAL.Time[] = [];
+    for (const time of times) {
+      const jsDate = time.toJSDate();
 
-    // Stop if occurrence is beyond maxDate
-    if (jsDate > maxDate) {
-      break;
+      // Stop if occurrence is beyond maxDate
+      if (jsDate > maxDate) break;
+
+      // Filter: skip occurrences before startDate (but don't count toward max)
+      if (startDate && jsDate < startDate) continue;
+
+      if (isExcluded(time)) continue;
+
+      occurrences.push(time);
+      if (occurrences.length >= maxOccurrences) break;
     }
+    return occurrences;
+  };
 
-    // Filter: skip occurrences before startDate (but don't count toward max)
-    if (startDate && jsDate < startDate) {
-      continue; // Skip but don't increment count
-    }
-
-    // Include this occurrence, as ical.js gives it
-    occurrences.push(next);
-    count++;
+  try {
+    return { occurrences: withinLimits(timesWithRule(vevent, dtstartTime, maxDate)) };
+  } catch (ruleError) {
+    return { occurrences: withinLimits(timesWithoutRule(vevent, dtstartTime)), ruleError };
   }
+}
 
-  return occurrences;
+/** The times of a series: its start, even if its rule does not give it, the dates of its rule, and those added to it (RDATE) */
+function* timesWithRule(vevent: ICAL.Component, start: ICAL.Time, maxDate: Date): Generator<ICAL.Time> {
+  const expansion = new ICAL.RecurExpansion({ component: vevent, dtstart: start });
+  let surplus = surplusOf(vevent, start, maxDate);
+  let next: ICAL.Time | undefined = expansion.next();
+  for (; next && next.compare(start) < 0; next = expansion.next()) yield next;
+  yield start;
+  for (; next; next = expansion.next()) {
+    // Once: a date added to the rule may be the same
+    if (surplus?.compare(next) === 0) surplus = undefined;
+    else if (next.compare(start) > 0) yield next;
+  }
+}
+
+/**
+ * The date that ical.js gives in excess when a rule counts its dates (COUNT): the last one. The start is the first of
+ * them, but ical.js does not count it when the rule does not give it.
+ */
+function surplusOf(vevent: ICAL.Component, start: ICAL.Time, maxDate: Date): ICAL.Time | undefined {
+  const rule = vevent.getFirstPropertyValue('rrule') as ICAL.Recur | null;
+  if (!rule?.count) return undefined;
+  const dates = rule.iterator(start);
+  let last: ICAL.Time | undefined;
+  for (let date = dates.next(); date; date = dates.next()) {
+    if (date.compare(start) === 0 || date.toJSDate() > maxDate) return undefined;
+    // ical.js changes the time it gave to make the next one
+    last = date.clone();
+  }
+  return last;
+}
+
+/** The times that are left to a series when its rule cannot be followed: its start, and the dates added to the rule */
+function timesWithoutRule(vevent: ICAL.Component, start: ICAL.Time): ICAL.Time[] {
+  return [start, ...valuesOf(vevent, 'rdate')].sort((a, b) => a.compare(b));
+}
+
+/**
+ * Whether a series leaves a time out: an EXDATE names it, or its whole day. RecurExpansion does not know the start that
+ * the rule does not give, and misses the EXDATE that follows the one of this start.
+ */
+function exclusionsOf(vevent: ICAL.Component): (time: ICAL.Time) => boolean {
+  const exdates = new Set(valuesOf(vevent, 'exdate').map((exdate) => (exdate.isDate ? `${exdate}` : exdate.toUnixTime())));
+  return (time) => exdates.has(time.toUnixTime()) || exdates.has(`${time}`.slice(0, 10));
+}
+
+function valuesOf(vevent: ICAL.Component, name: 'rdate' | 'exdate'): ICAL.Time[] {
+  return vevent.getAllProperties(name).flatMap((property) => property.getValues() as ICAL.Time[]);
 }
 
 /**
