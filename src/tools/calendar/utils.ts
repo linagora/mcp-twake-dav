@@ -23,6 +23,7 @@ import { readEventDetails, transformCalendarObject, type EventDetails } from '..
 import { expandRecurringEvent, restoreUtc, slotOf } from '../../transformers/recurrence.js';
 import { readEnglish } from './english-dates.js';
 import { isFrench, readFrenchDays, readFrenchMoment } from './french-dates.js';
+import { inclusiveEnd } from './whole-days.js';
 
 /**
  * Get start of day (00:00:00.000) for a given date
@@ -185,14 +186,6 @@ export function formatAllDaySpan(start: Date, endExclusive: Date): string {
   const fmt = (d: Date) => d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
   const last = inclusiveEnd(endExclusive, true);
   return last.getTime() <= start.getTime() ? fmt(start) : `${fmt(start)} – ${fmt(last)}`;
-}
-
-/** The end of an event as the tools show it: the last of its days when they are whole, not the day after */
-export function inclusiveEnd(end: Date, allDay: boolean): Date {
-  if (!allDay) return end;
-  const last = new Date(end.getTime());
-  last.setDate(last.getDate() - 1);
-  return last;
 }
 
 export function formatEventTime(event: EventDTO, userTimezone?: string): string {

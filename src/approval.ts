@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { BATCH_REF, batchHook } from './batch/index.js';
+import { inclusiveEnd } from './tools/calendar/whole-days.js';
 
 export type ApprovalMode = 'elicit' | 'client';
 export type Language = 'en' | 'fr';
@@ -117,7 +118,7 @@ export class Approver {
   /** Start → end, the end shortened when on the same day, with the time zone. */
   span(start: Date, end: Date, allDay = false): string {
     if (allDay) {
-      const last = new Date(end.getTime() - 86400000);
+      const last = inclusiveEnd(end, true);
       const a = this.date(start, true);
       const b = this.date(last < start ? start : last, true);
       return `${a === b ? a : `${a} → ${b}`} (${this.label('all_day')})`;

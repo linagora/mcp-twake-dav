@@ -15,7 +15,7 @@ import { hasRange, restoreUtc } from '../../transformers/recurrence.js';
 import { seriesTimezone, timeInZone } from '../../transformers/timezone.js';
 import type { EventDTO } from '../../types/dtos.js';
 import { newTimes } from './occurrence.js';
-import { inclusiveEnd } from './utils.js';
+import { inclusiveEnd } from './whole-days.js';
 
 /** What a clock shows at a time, in milliseconds, counted as if it were in UTC: two times are then a shift apart */
 const shown = ({ year, month, day, hour, minute, second }: ICAL.Time): number => Date.UTC(year, month - 1, day, hour, minute, second);

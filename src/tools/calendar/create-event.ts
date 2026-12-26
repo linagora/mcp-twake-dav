@@ -11,7 +11,9 @@ import type { CalendarService } from '../../caldav/calendar-service.js';
 import { ConflictError } from '../../errors.js';
 import { buildICalString } from '../../transformers/event-builder.js';
 import { approverFor } from '../../approval.js';
-import { defaultCalendarText, parseMoment } from './utils.js';
+import { endProblem, readEventDate } from './user-dates.js';
+import { defaultCalendarText } from './utils.js';
+import { nextDay } from './whole-days.js';
 import { isAllCalendars, isCalendarGroup } from '../../caldav/access.js';
 
 /**
@@ -39,7 +41,7 @@ export function registerCreateEventTool(
     {
       title: z.string().describe('Event title/summary'),
       start: z.string().describe('Start date/time. Supports natural language (e.g., "tomorrow at 2pm", "next Monday at 10am") or ISO 8601 format.'),
-      end: z.string().describe('End date/time. Supports natural language or ISO 8601 format. If not specified as a time, defaults to 1 hour after start.'),
+      end: z.string().describe('End date/time. Supports natural language or ISO 8601 format. If not specified as a time, defaults to 1 hour after start. For an all-day event, the day after its last day: 2027-01-13 for 2027-01-12 alone.'),
       description: z.string().optional().describe('Event description'),
       location: z.string().optional().describe('Event location'),
       calendar: z.string().optional().describe(
@@ -71,7 +73,10 @@ export function registerCreateEventTool(
       try {
         logger.debug({ params }, 'create_event called');
 
-        const startDate = parseMoment(params.start);
+        const approver = approverFor(server);
+        const allDay = Boolean(params.allDay);
+
+        const startDate = readEventDate(params.start, 'start', allDay, approver);
         if (!startDate) {
           return {
             content: [
@@ -84,25 +89,17 @@ export function registerCreateEventTool(
           };
         }
 
-        let endDate = parseMoment(params.end);
+        let endDate = readEventDate(params.end, 'end', allDay, approver);
         if (!endDate) {
-          // If end date is invalid, default to 1 hour after start
-          endDate = new Date(startDate.getTime() + 60 * 60 * 1000);
-          logger.debug({ start: startDate, end: endDate }, 'End date invalid, defaulting to 1 hour after start');
+          // If end date is invalid, default to 1 hour after start, or to one day
+          endDate = allDay ? nextDay(startDate) : new Date(startDate.getTime() + 60 * 60 * 1000);
+          logger.debug({ start: startDate, end: endDate }, 'End date invalid, using the default length');
         }
 
         // Validate: end must be after start
-        if (endDate <= startDate) {
-          const displayTz = userTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-          return {
-            content: [
-              {
-                type: 'text' as const,
-                text: `End date must be after start date. Start: ${startDate.toLocaleString('en-US', { timeZone: displayTz })}, End: ${endDate.toLocaleString('en-US', { timeZone: displayTz })}`,
-              },
-            ],
-            isError: true,
-          };
+        const problem = endProblem(startDate, endDate, allDay, approver);
+        if (problem) {
+          return { content: [{ type: 'text' as const, text: problem }], isError: true };
         }
 
         // Attendees require a configured organizer
@@ -176,23 +173,23 @@ export function registerCreateEventTool(
           end: endDate,
           description: params.description,
           location: params.location,
-          allDay: params.allDay,
+          allDay,
           recurrence: params.recurrence,
           timezone: userTimezone,
           organizer,
           attendees,
         });
 
-        const refused = await approverFor(server).gate({
+        const refused = await approver.gate({
           action: 'create_event',
           details: [
             ['calendar', destination],
             ['title', params.title],
-            ['when', approverFor(server).span(startDate, endDate, Boolean(params.allDay))],
+            ['when', approver.span(startDate, endDate, allDay)],
             ['location', params.location],
             ['description', params.description],
             ['recurrence', params.recurrence],
-            ['attendees', approverFor(server).notified(attendees.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)), 'invitation_sent')],
+            ['attendees', approver.notified(attendees.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)), 'invitation_sent')],
           ],
         });
         if (refused) return refused;
@@ -212,11 +209,14 @@ export function registerCreateEventTool(
           ? `\nAttendees (invitation sent by the server): ${attendees.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)).join(', ')}`
           : '';
 
+        const timeText = allDay
+          ? `When: ${approver.span(startDate, endDate, true)}`
+          : `Start: ${startDate.toLocaleString('en-US', tzOptions)} (${displayTimezone})\nEnd: ${endDate.toLocaleString('en-US', tzOptions)}`;
+
         const responseText = [
           `Event created successfully${calendarText}:`,
           `Title: ${params.title}`,
-          `Start: ${startDate.toLocaleString('en-US', tzOptions)} (${displayTimezone})`,
-          `End: ${endDate.toLocaleString('en-US', tzOptions)}`,
+          timeText,
           locationText,
           descriptionText,
           recurrenceText,

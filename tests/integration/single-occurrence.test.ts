@@ -154,8 +154,8 @@ describe('one occurrence of a series', () => {
   it.each<[string, string[], Record<string, string>, string]>([
     ['its start', TIMES, { end: '2026-12-29T10:00:00+01:00' }, 'Start: 2026-12-29 10:00, End: 2026-12-29 10:00'],
     ['its new start', TIMES, { ...NEW_START, end: '2026-12-30T14:00:00+01:00' }, 'Start: 2026-12-30 15:00, End: 2026-12-30 14:00'],
-    ['its first day', TWO_DAYS, { end: '2026-12-29' }, 'Start: 2026-12-29, End: 2026-12-29'],
-    ['its new first day', TWO_DAYS, { start: '2026-12-30T09:00', end: '2026-12-30T18:00' }, 'Start: 2026-12-30, End: 2026-12-30'],
+    ['its first day', TWO_DAYS, { end: '2026-12-29' }, 'Start: 2026-12-29, End: 2026-12-29. For whole days, the end is the day after the last one: 2026-12-30 for 2026-12-29 alone'],
+    ['its new first day', TWO_DAYS, { start: '2026-12-30T09:00', end: '2026-12-30' }, 'Start: 2026-12-30, End: 2026-12-30. For whole days, the end is the day after the last one: 2026-12-31 for 2026-12-30 alone'],
   ])('update_event refuses an end that is not after %s', async (_case, times, changes, problem) => {
     const { changeOn } = await open(calendar(PARIS, vevent(...times, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Point')));
     const before = held.stored;
