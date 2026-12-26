@@ -64,7 +64,7 @@ Used together, they let one assistant prepare a meeting from the invitation, the
 ### Highlights
 
 - **Attendees and organizer**: `create_event` invites attendees, with the organizer taken from `DAV_ORGANIZER_EMAIL` / `DAV_ORGANIZER_NAME`; the server sends the invitations.
-- **Recurring events**: RRULE expansion with safety limits, single-occurrence edits and deletions, and an opt-out (`DAV_RECURRING_WRITES=false`) for cautious deployments.
+- **Recurring events**: RRULE expansion with safety limits, single-occurrence edits and deletions, whole series moved by the new times of any of their occurrences, and an opt-out (`DAV_RECURRING_WRITES=false`) for cautious deployments.
 - **Reliable updates**: events are found by UID with a server-side query; updates use parse-modify-serialize, so alarms, attendees and `X-` properties are preserved.
 - **Status display**: cancelled and tentative events, attendee participation status.
 - **Event details**: each event listed shows its organizer, the rule it repeats by, its categories, its link (the `URL` property, often where to register) and its description, cut after 500 characters; `get_event` gives one event whole, by UID.

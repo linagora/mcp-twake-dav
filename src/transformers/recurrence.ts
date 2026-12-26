@@ -128,6 +128,11 @@ export function slotOf(exception: ICAL.Component, master: ICAL.Component): ICAL.
   return recurrenceId.convertToZone(lacksUtc(exception, master) ? ICAL.Timezone.utcTimezone : start.zone);
 }
 
+/** Whether an exception stands for its occurrence and all the later ones (RANGE=THISANDFUTURE, RFC 5545) */
+export function hasRange(exceptions: ICAL.Component[]): boolean {
+  return exceptions.some((exception) => exception.getFirstProperty('recurrence-id')?.getFirstParameter('range'));
+}
+
 /** Give the times of an exception the time zone that versions 3.0 to 5.2.0 of this server left out */
 export function restoreUtc(exception: ICAL.Component, master: ICAL.Component): void {
   if (!lacksUtc(exception, master)) return;

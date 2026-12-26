@@ -214,16 +214,6 @@ describe('one occurrence of a series', () => {
     expect(exceptions()).toEqual([expect.arrayContaining([dtend])]);
   });
 
-  it.each([
-    [NEW_START, 'New start time is after the existing end time. Please also update the end time.'],
-    [{ ...NEW_START, end: '2026-12-30T14:00:00+01:00' }, 'End date must be after start date.'],
-  ])('update_event still checks the new times of a whole series against its first occurrence: %o', async (times, problem) => {
-    const { call } = await open(calendar(PARIS, vevent(...TUESDAYS)));
-    const before = held.stored;
-    expect(await call('update_event', { uid: 'point', ...times })).toEqual({ isError: true, text: expect.stringContaining(problem) });
-    expect(held.stored).toBe(before);
-  });
-
   // The end is told even when it only follows the start; the one of whole days is the last of them, as the tools list it
   it.each<[string, string[], Record<string, string>, string, string]>([
     ['2026-12-29 10:00', TIMES, { title: 'Moved', ...NEW_START, location: 'Room 2' },

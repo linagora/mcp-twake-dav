@@ -251,7 +251,7 @@ function applyChanges(vevent: ICAL.Component, changes: UpdateEventInput): void {
 }
 
 /** Mark a VEVENT as a new version, which replaces the copies its attendees hold: fresh dates and the next SEQUENCE */
-function markChanged(vevent: ICAL.Component): void {
+export function markChanged(vevent: ICAL.Component): void {
   // Always update DTSTAMP to current time, which RFC 5545 wants in UTC
   const now = ICAL.Time.fromJSDate(new Date(), true);
   vevent.updatePropertyWithValue('dtstamp', now);

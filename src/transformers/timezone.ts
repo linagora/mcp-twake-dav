@@ -39,7 +39,7 @@ export function registerTimezones(comp: ICAL.Component, logger: Logger): void {
 }
 
 /**
- * The time zone to write a series in, with its VTIMEZONE added to the file
+ * The time zone to write a series in, with its VTIMEZONE added to the file unless it is there
  *
  * @param calendar - The VCALENDAR of the series
  * @param name - IANA name of the time zone of the user, the one of this process by default
@@ -51,6 +51,8 @@ export function seriesTimezone(calendar: ICAL.Component, name: string | undefine
   if (!resolved || resolved === 'UTC' || resolved === 'Etc/Unknown') return ICAL.Timezone.utcTimezone;
   // Node.js gives some names their former spelling
   const tzid = name && name.toLowerCase() !== resolved.toLowerCase() ? name : resolved;
+  const defined = calendar.getTimeZoneByID(tzid);
+  if (defined) return defined;
 
   // before the events, where clients write it
   const others = [...calendar.getAllSubcomponents()];
@@ -61,12 +63,13 @@ export function seriesTimezone(calendar: ICAL.Component, name: string | undefine
 }
 
 /**
- * The local time of an instant in a time zone
+ * The local time of an instant in a time zone, or on the clock of this process for a time that has none
  *
  * For some hours around a change of the clocks, convertToZone() gives a wrong one: ical.js looks for the offset of
  * the instant as if its time in UTC were the local time.
  */
 export function timeInZone(at: Date, zone: ICAL.Timezone): ICAL.Time {
+  if (zone === ICAL.Timezone.localTimezone) return ICAL.Time.fromJSDate(at);
   const shifted = (days: number, seconds = 0): ICAL.Time => {
     const time = ICAL.Time.fromJSDate(at, true);
     time.zone = zone;

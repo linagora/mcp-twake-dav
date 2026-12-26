@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { useAgenda } from '../helpers/agenda.js';
+import { calendar, NEW_YORK, PARIS, useAgenda, vevent } from '../helpers/agenda.js';
 
 // Saturday 26 December 2026 at 10:00 in Paris
 const held = useAgenda(new Date('2026-12-26T09:00:00Z'));
@@ -106,5 +106,474 @@ describe('create_event', () => {
       expect(listed.length).toBeGreaterThan(11);
       expect(listed.filter((line) => !line.endsWith(`, 10:00 AM - 11:00 AM (${timeZone})`))).toEqual([]);
     }
+  });
+});
+
+describe('update_event', () => {
+  /** Every Tuesday from 1 December 2026, from 10:00 to 11:00 in Paris */
+  const TUESDAYS = ['SUMMARY:Point', 'DTSTART;TZID=Europe/Paris:20261201T100000', 'DTEND;TZID=Europe/Paris:20261201T110000', 'RRULE:FREQ=WEEKLY'];
+  /** Where each event of the file starts and ends */
+  const spans = () => held.vevents().map((lines) => lines.filter((line) => /^(DTSTART|DTEND|DURATION)/.test(line)));
+
+  it('moves a series on its own clock, without the occurrences that were deleted', async () => {
+    const { call, agenda } = await held.open(calendar(PARIS, vevent(...TUESDAYS, 'EXDATE;TZID=Europe/Paris:20270323T100000')));
+    expect(await call('update_event', { uid: 'point', start: '2026-12-01T11:00:00+01:00', end: '2026-12-01T12:00:00+01:00' })).toMatchObject({ isError: false });
+    expect(await agenda('2027-03-15 to 2027-04-07')).toEqual([
+      'Point: Tue, Mar 16, 11:00 AM - 12:00 PM (Europe/Paris)',
+      'Point: Tue, Mar 30, 11:00 AM - 12:00 PM (Europe/Paris)',
+      'Point: Tue, Apr 6, 11:00 AM - 12:00 PM (Europe/Paris)',
+    ]);
+  });
+
+  // The tools list the occurrences to come, not the first one
+  it.each(['2026-12-01T11:00:00+01:00', '2026-12-29T11:00:00+01:00', '2027-04-06T11:00:00+02:00'])('moves a whole series by any of its occurrences: %s', async (start) => {
+    const { call, agenda } = await held.open(calendar(PARIS, vevent(...TUESDAYS)));
+    await call('update_event', { uid: 'point', start, end: new Date(Date.parse(start) + 3_600_000).toISOString() });
+    expect(await agenda('2026-11-20 to 2027-01-06')).toEqual(
+      ['Dec 1', 'Dec 8', 'Dec 15', 'Dec 22', 'Dec 29', 'Jan 5'].map((day) => `Point: Tue, ${day}, 11:00 AM - 12:00 PM (Europe/Paris)`),
+    );
+  });
+
+  // Daily, the next occurrence may be closer. In New York, the one of the 29th at 2:00 in Paris is on the 28th at 20:00
+  it.each([
+    ['Europe/Paris', ['100000', '110000'], { start: '2026-12-29T23:00:00+01:00' }, ['20261201T230000', '20261202T000000']],
+    ['Europe/Paris', ['100000', '110000'], { end: '2026-12-29T23:30:00+01:00' }, ['20261201T100000', '20261201T233000']],
+    ['America/New_York', ['200000', '210000'], { start: '2026-12-29T23:00:00+01:00' }, ['20261202T170000', '20261202T180000']],
+  ])('gives the new times to the occurrence of that day for the user: in %s at %o, %o', async (zone, [from, to], times, [start, end]) => {
+    const { call } = await held.open(calendar(
+      PARIS, NEW_YORK, vevent('SUMMARY:Point', `DTSTART;TZID=${zone}:20261201T${from}`, `DTEND;TZID=${zone}:20261201T${to}`, 'RRULE:FREQ=DAILY'),
+    ));
+    await call('update_event', { uid: 'point', ...times });
+    expect(spans()).toEqual([[`DTSTART;TZID=${zone}:${start}`, `DTEND;TZID=${zone}:${end}`]]);
+  });
+
+  // Every Tuesday, on 1, 8 and 15 December only
+  it.each([
+    ['2026-12-16T10:00:00+01:00', '20261202T100000'],
+    ['2026-12-20T10:00:00+01:00', '20261206T100000'],
+    ['2026-11-30T10:00:00+01:00', '20261130T100000'],
+    ['2026-11-24T10:00:00+01:00', '20261124T100000'],
+  ])('moves a series by its first or its last occurrence: %s', async (start, first) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS.slice(0, 3), 'RRULE:FREQ=WEEKLY;COUNT=3')));
+    await call('update_event', { uid: 'point', start });
+    expect(held.vevents()[0]).toContain(`DTSTART;TZID=Europe/Paris:${first}`);
+  });
+
+  // Every Tuesday from 5 January 2027: Sunday the 10th is closer to the second one, on the 12th
+  it('starts a series to come when the user says', async () => {
+    const { call } = await held.open(calendar(PARIS, vevent('SUMMARY:Point', 'DTSTART;TZID=Europe/Paris:20270105T100000', 'DTEND;TZID=Europe/Paris:20270105T110000', 'RRULE:FREQ=WEEKLY')));
+    await call('update_event', { uid: 'point', start: '2027-01-10T10:00:00+01:00' });
+    expect(spans()).toEqual([['DTSTART;TZID=Europe/Paris:20270110T100000', 'DTEND;TZID=Europe/Paris:20270110T110000']]);
+  });
+
+  const COUNTED = [...TUESDAYS.slice(0, 3), 'RRULE:FREQ=WEEKLY;COUNT=3'];
+  it.each([
+    [COUNTED, { start: '2026-12-22T10:00:00+01:00' }, '2026-12-22 10:00', '2026-12-15 10:00'],
+    [COUNTED, { end: '2027-03-30T14:00:00+02:00' }, '2027-03-30 14:00', '2026-12-15 10:00'],
+    [['SUMMARY:Point', 'DTSTART;VALUE=DATE:20261201', 'RRULE:FREQ=WEEKLY;COUNT=3'], { end: '2026-12-30' }, '2026-12-29', '2026-12-15'],
+    // a week earlier, the occurrence deleted would be the one of the 1st, and the last one would be on the 8th
+    [[...COUNTED, 'EXDATE;TZID=Europe/Paris:20261208T100000'], { start: '2026-11-24T10:00:00+01:00' }, '2026-11-24 10:00', '2026-12-01 10:00'],
+    [[...TUESDAYS.slice(0, 3), 'RRULE:FREQ=WEEKLY;UNTIL=20261215T090000Z'], { start: '2026-11-24T10:00:00+01:00' }, '2026-11-24 10:00', '2026-12-01 10:00'],
+  ])('does not move a series that has no occurrence near the new times: %o, %o', async (lines, times, asked, closest) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...lines)));
+    const before = held.stored;
+    expect(await call('update_event', { uid: 'point', ...times })).toEqual({
+      isError: true,
+      text: `No occurrence of "Point" is near ${asked}. The closest: ${closest}. Call again with the new times of an occurrence: the others move as it does.`,
+    });
+    expect([held.stored, held.prompts]).toEqual([before, []]);
+  });
+
+  it.each([
+    [{ start: '2026-12-29T14:00:00+01:00' }, '140000', '150000'],
+    [{ end: '2026-12-29T11:30:00+01:00' }, '100000', '113000'],
+    [{ start: '2026-12-29T09:30:00+01:00', end: '2026-12-29T11:30:00+01:00' }, '093000', '113000'],
+  ])('moves a series as long as before, unless it is given another end: %o', async (times, start, end) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS)));
+    expect(await call('update_event', { uid: 'point', ...times })).toMatchObject({ isError: false });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining([`DTSTART;TZID=Europe/Paris:20261201T${start}`, `DTEND;TZID=Europe/Paris:20261201T${end}`]));
+  });
+
+  // From Monday to Friday: Friday 1 January is closer to the next Monday than to the one before
+  it('moves a series by the start of an occurrence, not by the day it ends', async () => {
+    const { call } = await held.open(calendar(
+      PARIS, vevent('SUMMARY:Point', 'DTSTART;TZID=Europe/Paris:20261130T090000', 'DTEND;TZID=Europe/Paris:20261204T170000', 'RRULE:FREQ=WEEKLY'),
+    ));
+    await call('update_event', { uid: 'point', start: '2027-01-01T09:00:00+01:00' });
+    expect(spans()).toEqual([['DTSTART;TZID=Europe/Paris:20261127T090000', 'DTEND;TZID=Europe/Paris:20261201T170000']]);
+  });
+
+  // Every night, then every week from Monday to Friday, or from a Friday to come until Sunday
+  it.each([
+    ['DAILY', ['20261201T230000', '20261202T070000'], '2026-12-30T07:30:00+01:00', '20261202T073000'],
+    ['DAILY', ['20261201T230000', '20261202T070000'], '2026-12-29T23:30:00+01:00', '20261201T233000'],
+    ['WEEKLY', ['20261130T090000', '20261204T170000'], '2027-01-02T17:00:00+01:00', '20261205T170000'],
+    ['WEEKLY', ['20261130T090000', '20261204T170000'], '2026-12-28T12:00:00+01:00', '20261130T120000'],
+    ['WEEKLY', ['20270108T090000', '20270110T170000'], '2027-01-16T17:00:00+01:00', '20270109T170000'],
+  ])('gives a new end to the occurrence it is closest to: %s from %o, to %s', async (freq, [from, to], end, moved) => {
+    const { call } = await held.open(calendar(
+      PARIS, vevent('SUMMARY:Point', `DTSTART;TZID=Europe/Paris:${from}`, `DTEND;TZID=Europe/Paris:${to}`, `RRULE:FREQ=${freq}`),
+    ));
+    await call('update_event', { uid: 'point', end });
+    expect(spans()).toEqual([[`DTSTART;TZID=Europe/Paris:${from}`, `DTEND;TZID=Europe/Paris:${moved}`]]);
+  });
+
+  // Their DTEND is the day after the last: Tuesdays and Thursdays, two days from Monday and from Wednesday, Monday to
+  // Friday, then days that overlap
+  it.each([
+    ['FREQ=WEEKLY;BYDAY=TU,TH', ['20261201', '20261202'], '2027-01-07', '20261203'],
+    ['FREQ=WEEKLY;BYDAY=MO,WE', ['20261130', '20261202'], '2027-01-07', '20261201'],
+    ['FREQ=WEEKLY', ['20261130', '20261205'], '2027-01-05', '20261201'],
+    ['FREQ=DAILY;UNTIL=20261205', ['20261201', '20261204'], '2026-12-03', '20261203'],
+  ])('gives a new end to the whole days it is closest to: %s from %o, to %s', async (rule, [from, to], end, moved) => {
+    const { call } = await held.open(calendar(vevent('SUMMARY:Point', `DTSTART;VALUE=DATE:${from}`, `DTEND;VALUE=DATE:${to}`, `RRULE:${rule}`)));
+    await call('update_event', { uid: 'point', end });
+    expect(spans()).toEqual([[`DTSTART;VALUE=DATE:${from}`, `DTEND;VALUE=DATE:${moved}`]]);
+  });
+
+  it.each([
+    [{ start: '2026-12-29T14:00:00+01:00', end: '2026-12-29T13:00:00+01:00' }, '2026-12-29 14:00', '2026-12-29 13:00'],
+    [{ end: '2026-12-29T10:00:00+01:00' }, '2026-12-29 10:00', '2026-12-29 10:00'],
+  ])('does not end a series before it starts: %o', async (times, start, end) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS)));
+    const before = held.stored;
+    expect(await call('update_event', { uid: 'point', ...times })).toEqual({ isError: true, text: `End date must be after start date. Start: ${start}, End: ${end}` });
+    expect([held.stored, held.prompts]).toEqual([before, []]);
+  });
+
+  // Versions up to 5.2.0 started the series there, without its first occurrences
+  it.each([{ start: '2027-01-05T10:00:00+01:00' }, { end: '2027-01-05T11:00:00+01:00' }])('does not move a series to the times it has: %o', async (times) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS)));
+    const before = held.stored;
+    expect(await call('update_event', { uid: 'point', ...times })).toEqual({
+      isError: true,
+      text: 'The occurrences of "Point" already have these times: nothing was changed. To start it later, delete its first occurrences, each with delete_event and its instanceDate.',
+    });
+    expect([held.stored, held.prompts]).toEqual([before, []]);
+  });
+
+  // The tools show a series by its first occurrence, and the last of whole days, not the day after
+  it.each<[string, string[], Record<string, string>, string, string]>([
+    ['its day', [...TUESDAYS.slice(0, 3), 'RRULE:FREQ=WEEKLY;BYDAY=TU'], { title: 'Moved', start: '2026-12-30T14:00:00+01:00', location: 'Room 2' },
+      '\ntitle → Moved\nstart → 2026-12-02 14:00\nend → 2026-12-02 15:00\nlocation → Room 2\nRepeats: RRULE:FREQ=WEEKLY;BYDAY=WE',
+      'title: "Moved", start: 2026-12-02 14:00, end: 2026-12-02 15:00, recurrence: FREQ=WEEKLY;BYDAY=WE, location: "Room 2"'],
+    // Outlook writes what goes without saying
+    ['its end', [...TUESDAYS.slice(0, 3), 'RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=MO'], { start: '2026-12-29T10:00:00+01:00', end: '2026-12-29T11:30:00+01:00' },
+      'end → 2026-12-01 11:30\nRepeats: RRULE:FREQ=WEEKLY;BYDAY=TU', 'end: 2026-12-01 11:30'],
+    ['whole days', ['SUMMARY:Point', 'DTSTART;VALUE=DATE:20261201', 'DTEND;VALUE=DATE:20261203', 'RRULE:FREQ=WEEKLY'], { start: '2026-12-31' },
+      '\nstart → 2026-12-03\nend → 2026-12-04\nRepeats: RRULE:FREQ=WEEKLY', 'start: 2026-12-03, end: 2026-12-04'],
+    // "in two hours", said at 8:00 and 20 seconds
+    ['its seconds', ['SUMMARY:Point', 'DTSTART;TZID=Europe/Paris:20261201T100020', 'DTEND;TZID=Europe/Paris:20261201T110020', 'RRULE:FREQ=WEEKLY'], { start: '2026-12-29T10:00:00+01:00' },
+      '\nstart → 2026-12-01 10:00\nend → 2026-12-01 11:00\nRepeats: RRULE:FREQ=WEEKLY', 'start: 2026-12-01 10:00, end: 2026-12-01 11:00'],
+  ])('tells what changes in a whole series: %s', async (_case, lines, changes, asked, answered) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...lines, 'ATTENDEE;CN=Bob:mailto:bob@example.com')));
+    const { text } = await call('update_event', { uid: 'point', ...changes });
+    expect(held.prompts).toEqual([expect.stringContaining(`\nChanges: ${asked}\nNotified: Bob (`)]);
+    expect(text).toContain(`Event updated successfully: Point\nChanges: ${answered}\n\nThe whole series was updated: these are the times of its first occurrence.\n`);
+  });
+
+  it('leaves the times of a series alone when they do not change', async () => {
+    const { call } = await held.open(calendar(vevent('SUMMARY:Point', 'DTSTART:20261201T090000Z', 'DTEND:20261201T100000Z', 'RRULE:FREQ=WEEKLY', 'EXDATE:20270323T090000Z')));
+    expect(await call('update_event', { uid: 'point', title: 'Changed' })).toEqual({ isError: false, text: 'Event updated successfully: Point\nChanges: title: "Changed"' });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining(['SUMMARY:Changed', 'DTSTART:20261201T090000Z', 'DTEND:20261201T100000Z', 'EXDATE:20270323T090000Z']));
+
+    const { call: again } = await held.open(calendar(PARIS, vevent(...TUESDAYS)));
+    expect((await again('update_event', { uid: 'point', title: 'Changed', start: '2026-12-29T10:00:00+01:00' })).text).toBe('Event updated successfully: Point\nChanges: title: "Changed"');
+  });
+
+  // Versions up to 5.2.0 created every series in UTC: listed at 10:00 in the winter, this one is at 11:00 from March on
+  it.each(['2026-12-29T10:00:00+01:00', '2027-03-30T10:00:00+02:00'])('gives a series in UTC the time zone of the user: %s', async (start) => {
+    const { call, agenda } = await held.open(calendar(vevent('SUMMARY:Point', 'DTSTART:20261201T090000Z', 'DTEND:20261201T100000Z', 'RRULE:FREQ=WEEKLY', 'EXDATE:20270323T090000Z')));
+    await call('update_event', { uid: 'point', start });
+    expect(await agenda('2027-03-15 to 2027-04-07')).toEqual(['Mar 16', 'Mar 30', 'Apr 6'].map((day) => `Point: Tue, ${day}, 10:00 AM - 11:00 AM (Europe/Paris)`));
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining([
+      'DTSTART;TZID=Europe/Paris:20261201T100000', 'DTEND;TZID=Europe/Paris:20261201T110000', 'EXDATE;TZID=Europe/Paris:20270323T100000',
+    ]));
+    expect(held.stored).toContain('BEGIN:VTIMEZONE\r\nTZID:Europe/Paris\r\n');
+  });
+
+  // In the winter, London is on UTC
+  it('gives a series in UTC the time zone of the user even if its times stay the same', async () => {
+    const { call } = await held.open(calendar(vevent('SUMMARY:Point', 'DTSTART:20261201T100000Z', 'DTEND:20261201T110000Z', 'RRULE:FREQ=WEEKLY')), 'Europe/London');
+    expect(await call('update_event', { uid: 'point', start: '2026-12-29T10:00:00Z' })).toEqual({
+      isError: false,
+      text: 'Event updated successfully: Point\nChanges: time zone: Europe/London\n\nThe whole series was updated.',
+    });
+    expect(held.prompts).toEqual([expect.stringContaining('\nChanges: time zone → Europe/London\nRepeats: RRULE:FREQ=WEEKLY')]);
+    expect(spans()).toEqual([['DTSTART;TZID=Europe/London:20261201T100000', 'DTEND;TZID=Europe/London:20261201T110000']]);
+  });
+
+  // Monday, then every Tuesday: Twake Calendar shows that Monday as well
+  it.each([
+    ['2026-11-30T11:00:00+01:00', '20261130T110000', 'TU'],
+    ['2026-12-29T11:00:00+01:00', '20261130T110000', 'TU'],
+    ['2026-12-30T11:00:00+01:00', '20261201T110000', 'WE'],
+  ])('moves the start of a series that its rule does not give: %s', async (start, first, day) => {
+    const { call } = await held.open(calendar(PARIS, vevent('SUMMARY:Point', 'DTSTART;TZID=Europe/Paris:20261130T100000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;BYDAY=TU')));
+    await call('update_event', { uid: 'point', start });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining([`DTSTART;TZID=Europe/Paris:${first}`, `RRULE:FREQ=WEEKLY;BYDAY=${day}`]));
+  });
+
+  // Asked for Mondays at 8:00 in Tokyo, they wrote this: Sunday at 23:00 in UTC, then every Monday, which is Tuesday there
+  it('gives a series in UTC the day that was meant', async () => {
+    const { call, agenda } = await held.open(calendar(vevent('SUMMARY:Point', 'DTSTART:20270103T230000Z', 'DTEND:20270104T000000Z', 'RRULE:FREQ=WEEKLY;BYDAY=MO')), 'Asia/Tokyo');
+    await call('update_event', { uid: 'point', start: '2027-01-18T08:00:00+09:00' });
+    expect(await agenda('2026-12-28 to 2027-01-20')).toEqual(['Jan 4', 'Jan 11', 'Jan 18'].map((day) => `Point: Mon, ${day}, 8:00 AM - 9:00 AM (Asia/Tokyo)`));
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining(['DTSTART;TZID=Asia/Tokyo:20270104T080000', 'DTEND;TZID=Asia/Tokyo:20270104T090000', 'RRULE:FREQ=WEEKLY;BYDAY=MO']));
+  });
+
+  // Twake Calendar adds the time zone to a series that this server wrote in UTC when an occurrence is changed there
+  it('gives a series in UTC the time zone that its file defines already', async () => {
+    const { call } = await held.open(calendar(
+      PARIS, vevent('SUMMARY:Point', 'DTSTART:20261201T090000Z', 'DTEND:20261201T100000Z', 'RRULE:FREQ=WEEKLY'),
+      vevent('SUMMARY:Moved', 'RECURRENCE-ID:20261222T090000Z', 'DTSTART;TZID=Europe/Paris:20261223T160000', 'DTEND;TZID=Europe/Paris:20261223T170000'),
+    ));
+    await call('update_event', { uid: 'point', start: '2026-12-29T11:00:00+01:00' });
+    expect(held.vevents()).toEqual([
+      expect.arrayContaining(['DTSTART;TZID=Europe/Paris:20261201T110000', 'DTEND;TZID=Europe/Paris:20261201T120000']),
+      expect.arrayContaining(['RECURRENCE-ID;TZID=Europe/Paris:20261222T110000', 'DTSTART;TZID=Europe/Paris:20261223T160000']),
+    ]);
+    expect(held.stored.match(/^TZID:.*$/gm)).toEqual(['TZID:Europe/Paris']);
+  });
+
+  // A rule may name the day or the time that changes
+  it.each([
+    ['FREQ=WEEKLY', '2026-12-30T10:00:00+01:00', '20261202T100000', 'FREQ=WEEKLY'],
+    ['FREQ=WEEKLY;BYDAY=TU', '2026-12-30T10:00:00+01:00', '20261202T100000', 'FREQ=WEEKLY;BYDAY=WE'],
+    ['FREQ=WEEKLY;BYDAY=TU', '2027-01-01T10:00:00+01:00', '20261204T100000', 'FREQ=WEEKLY;BYDAY=FR'],
+    ['FREQ=WEEKLY;BYDAY=TU', '2027-01-04T10:00:00+01:00', '20261130T100000', 'FREQ=WEEKLY;BYDAY=MO'],
+    ['FREQ=WEEKLY;BYDAY=TU,TH', '2026-12-31T11:00:00+01:00', '20261201T110000', 'FREQ=WEEKLY;BYDAY=TU,TH'],
+    ['FREQ=MONTHLY;BYDAY=1TU', '2027-01-05T11:00:00+01:00', '20261201T110000', 'FREQ=MONTHLY;BYDAY=1TU'],
+    ['FREQ=MONTHLY;BYDAY=TU;BYSETPOS=1', '2027-01-05T11:00:00+01:00', '20261201T110000', 'FREQ=MONTHLY;BYDAY=TU;BYSETPOS=1'],
+    ['FREQ=MONTHLY;BYMONTHDAY=1', '2027-01-04T10:00:00+01:00', '20261204T100000', 'FREQ=MONTHLY;BYMONTHDAY=4'],
+    ['FREQ=YEARLY;BYMONTHDAY=1;BYMONTH=12', '2027-11-30T10:00:00+01:00', '20261130T100000', 'FREQ=YEARLY;BYMONTHDAY=30;BYMONTH=11'],
+    ['FREQ=DAILY;BYHOUR=10;BYMINUTE=0;BYSECOND=0', '2026-12-29T11:30:15+01:00', '20261201T113015', 'FREQ=DAILY;BYHOUR=11;BYMINUTE=30;BYSECOND=15'],
+  ])('moves the rule of a series with it: %s to %s', async (rule, start, first, moved) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS.slice(0, 3), `RRULE:${rule}`)));
+    expect(await call('update_event', { uid: 'point', start })).toMatchObject({ isError: false });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining([`DTSTART;TZID=Europe/Paris:${first}`, `RRULE:${moved}`]));
+  });
+
+  it.each([
+    ['FREQ=WEEKLY;BYDAY=TU,TH', '2026-12-30T10:00:00+01:00'],
+    ['FREQ=MONTHLY;BYDAY=1TU', '2027-01-06T10:00:00+01:00'],
+    ['FREQ=MONTHLY;BYDAY=1TU', '2027-01-12T10:00:00+01:00'],
+    // the first Tuesday, in its other form: in September 2027, the first Wednesday is six days before
+    ['FREQ=MONTHLY;BYDAY=TU;BYSETPOS=1', '2027-01-06T10:00:00+01:00'],
+    ['FREQ=MONTHLY;BYMONTHDAY=-1', '2027-01-30T10:00:00+01:00'],
+    ['FREQ=DAILY;BYHOUR=10,15', '2026-12-29T11:00:00+01:00'],
+  ])('does not move a series whose rule names more than what changes: %s to %s', async (rule, start) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS.slice(0, 3), `RRULE:${rule}`)));
+    const before = held.stored;
+    expect(await call('update_event', { uid: 'point', start })).toEqual({
+      isError: true,
+      text: `The rule of "Point" (${rule}) does not let all its occurrences move as this one. Ask the user to do it in the Twake Calendar web app.`,
+    });
+    expect([held.stored, held.prompts]).toEqual([before, []]);
+  });
+
+  // The months have no fixed length: from the 2nd to the 28th is 26 days later in each, and 5 days earlier in some only
+  it.each([
+    ['20261202', 'FREQ=MONTHLY', '20270302', '2027-01-28', '20261228', '20270328'],
+    ['20261202', 'FREQ=MONTHLY;BYMONTHDAY=2', '20270302', '2027-01-28', '20261228', '20270328'],
+    ['20261228', 'FREQ=MONTHLY', '20270328', '2027-01-30', '20261230', '20270330'],
+    ['20270315', 'FREQ=YEARLY', '20270315', '2027-02-15', '20270215', '20270215'],
+  ])('moves a series within the month: from %s, %s without %s, to %s', async (first, rule, deleted, day, moved, stillDeleted) => {
+    const { call } = await held.open(calendar(PARIS, vevent(
+      'SUMMARY:Point', `DTSTART;TZID=Europe/Paris:${first}T100000`, 'DURATION:PT1H', `RRULE:${rule}`, `EXDATE;TZID=Europe/Paris:${deleted}T100000`,
+    )));
+    expect(await call('update_event', { uid: 'point', start: `${day}T10:00:00+01:00` })).toMatchObject({ isError: false });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining([`DTSTART;TZID=Europe/Paris:${moved}T100000`, `EXDATE;TZID=Europe/Paris:${stillDeleted}T100000`]));
+  });
+
+  it.each([
+    ['dates added to it', ['RDATE;TZID=Europe/Paris:20261230T100000']],
+    ['a second rule', ['RRULE:FREQ=MONTHLY']],
+    ['a change from an occurrence on', ['END:VEVENT', 'BEGIN:VEVENT', 'UID:point', 'RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Paris:20261229T100000', 'DTSTART;TZID=Europe/Paris:20261229T140000']],
+  ])('does not move a series that is more than a rule: %s', async (_case, lines) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS, ...lines)));
+    const before = held.stored;
+    expect(await call('update_event', { uid: 'point', start: '2026-12-29T11:00:00+01:00' })).toEqual({
+      isError: true,
+      text: '"Point" is more than a rule: it has a second one, dates added to it, or a change that applies to an occurrence and all the later ones. This tool cannot move it. Ask the user to do it in the Twake Calendar web app.',
+    });
+    expect([held.stored, held.prompts]).toEqual([before, []]);
+  });
+
+  // February has one more day in 2028, and no 30th: the first occurrence, the one named, the last, or one deleted or changed alone would be another one
+  it.each([
+    ['20270215', 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=15', '2028-03-15'],
+    ['20270215', 'FREQ=YEARLY', '2028-03-15'],
+    ['20260215', 'FREQ=YEARLY;UNTIL=20280215T090000Z', '2026-03-15'],
+    ['20261228', 'FREQ=MONTHLY', '2026-12-30', 'EXDATE;TZID=Europe/Paris:20270228T100000'],
+    ['20261228', 'FREQ=MONTHLY', '2026-12-30', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:point', 'RECURRENCE-ID;TZID=Europe/Paris:20270228T100000', 'DTSTART;TZID=Europe/Paris:20270228T100000'],
+  ])('does not move a series when one of its dates cannot follow: from %s, %s to %s', async (first, rule, day, ...lines) => {
+    const { call } = await held.open(calendar(PARIS, vevent('SUMMARY:Point', `DTSTART;TZID=Europe/Paris:${first}T100000`, 'DURATION:PT1H', `RRULE:${rule}`, ...lines)));
+    const before = held.stored;
+    expect(await call('update_event', { uid: 'point', start: `${day}T10:00:00+01:00` })).toEqual({
+      isError: true,
+      text: `The rule of "Point" (${rule}) does not let all its occurrences move as this one. Ask the user to do it in the Twake Calendar web app.`,
+    });
+    expect([held.stored, held.prompts]).toEqual([before, []]);
+  });
+
+  // The day stands for its midnight, before the only occurrence: Twake Calendar shows that one all the same
+  it.each(['FREQ=WEEKLY', 'FREQ=WEEKLY;BYDAY=WE'])('moves a series that ends on the day it starts: %s', async (rule) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS.slice(0, 3), `RRULE:${rule};UNTIL=20261201`)));
+    expect(await call('update_event', { uid: 'point', start: '2026-12-01T14:00:00+01:00' })).toMatchObject({ isError: false });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining(['DTSTART;TZID=Europe/Paris:20261201T140000', `RRULE:${rule};UNTIL=20261201T130000Z`]));
+  });
+
+  // The last occurrence, which an UNTIL may name exactly or leave far behind
+  it.each([
+    ['UNTIL=20270330T080000Z', 'UNTIL=20270331T120000Z'],
+    ['UNTIL=20270402T215959Z', 'UNTIL=20270331T120000Z'],
+    ['COUNT=18', 'COUNT=18'],
+  ])('ends a series with the same occurrence as before: %s', async (end, moved) => {
+    const { call, agenda } = await held.open(calendar(PARIS, vevent(...TUESDAYS.slice(0, 3), `RRULE:FREQ=WEEKLY;${end}`)));
+    await call('update_event', { uid: 'point', start: '2026-12-30T14:00:00+01:00' });
+    expect(await agenda('2027-03-20 to 2027-05-01')).toEqual(['Mar 24', 'Mar 31'].map((day) => `Point: Wed, ${day}, 2:00 PM - 3:00 PM (Europe/Paris)`));
+    expect(held.vevents()[0]).toContain(`RRULE:FREQ=WEEKLY;${moved}`);
+  });
+
+  // Without a time zone, or in one that the file does not define, a series is on the clock of this process
+  const onItsClock = (hour: number) => new Date(2026, 11, 22, hour).toISOString().replace(/[-:]|\.000/g, '');
+  it.each([
+    ['DTSTART', '20261222T100000', '20261222T110000'],
+    ['DTSTART;TZID=Unknown', onItsClock(10), onItsClock(11)],
+  ])('ends a series whose time zone is not known: %s', async (dtstart, until, moved) => {
+    const { call } = await held.open(calendar(vevent('SUMMARY:Point', `${dtstart}:20261201T100000`, 'DURATION:PT1H', `RRULE:FREQ=WEEKLY;UNTIL=${until}`)), '');
+    await call('update_event', { uid: 'point', start: new Date(2026, 11, 8, 11).toISOString() });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining([`${dtstart}:20261201T110000`, `RRULE:FREQ=WEEKLY;UNTIL=${moved}`]));
+  });
+
+  // Some calendars write a series without an end so: its last occurrence is millions of days away, too far to count them
+  it('moves a series that ends centuries later', async () => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS.slice(0, 3), 'RRULE:FREQ=DAILY;UNTIL=99991231T225959Z')));
+    expect(await call('update_event', { uid: 'point', start: '2026-12-29T14:00:00+01:00' })).toMatchObject({ isError: false });
+    expect(held.vevents()[0]).toEqual(expect.arrayContaining(['DTSTART;TZID=Europe/Paris:20261201T140000', 'RRULE:FREQ=DAILY;UNTIL=99991231T225959Z']));
+  });
+
+  // Some calendars give a time in UTC for a day
+  it.each([['20270112', 'EXDATE;VALUE=DATE:20261222'], ['20270112T000000Z', 'EXDATE:20261222T000000Z']])('moves a series on whole days until %s, %s', async (until, exdate) => {
+    const { call } = await held.open(calendar(
+      vevent('SUMMARY:Point', 'DTSTART;VALUE=DATE:20261201', 'DTEND;VALUE=DATE:20261203', `RRULE:FREQ=WEEKLY;UNTIL=${until}`, exdate),
+      vevent('SUMMARY:Renamed', 'RECURRENCE-ID;VALUE=DATE:20261215', 'DTSTART;VALUE=DATE:20261215', 'DTEND;VALUE=DATE:20261217'),
+    ));
+    expect(await call('update_event', { uid: 'point', start: '2026-12-31' })).toMatchObject({ isError: false });
+    expect(held.vevents()).toEqual([
+      expect.arrayContaining(['DTSTART;VALUE=DATE:20261203', 'DTEND;VALUE=DATE:20261205', 'RRULE:FREQ=WEEKLY;UNTIL=20270114', 'EXDATE;VALUE=DATE:20261224']),
+      expect.arrayContaining(['RECURRENCE-ID;VALUE=DATE:20261217', 'DTSTART;VALUE=DATE:20261217', 'DTEND;VALUE=DATE:20261219']),
+    ]);
+  });
+
+  // All of them name the occurrence of Tuesday 23 March at 10:00 in Paris
+  it.each([
+    ['Europe/Paris', 'EXDATE:20270323T090000Z', 'EXDATE;TZID=Europe/Paris:20270323T110000'],
+    ['Europe/Paris', 'EXDATE;TZID=America/New_York:20270323T050000', 'EXDATE;TZID=Europe/Paris:20270323T110000'],
+    ['Europe/Paris', 'EXDATE:20270323T100000', 'EXDATE;TZID=Europe/Paris:20270323T110000'],
+    ['Europe/Paris', 'EXDATE;VALUE=DATE:20270323', 'EXDATE;TZID=Europe/Paris:20270323T110000'],
+    ['UTC','EXDATE;TZID=America/New_York:20270323T050000', 'EXDATE:20270323T100000Z'],
+  ])('writes a deleted occurrence as the series, in %s: %s', async (timeZone, deleted, moved) => {
+    const times = timeZone === 'UTC' ? ['SUMMARY:Point', 'DTSTART:20261201T090000Z', 'DTEND:20261201T100000Z', 'RRULE:FREQ=WEEKLY'] : TUESDAYS;
+    const { call } = await held.open(calendar(PARIS, NEW_YORK, vevent(...times, deleted)), timeZone);
+    await call('update_event', { uid: 'point', start: '2026-12-29T11:00:00+01:00' });
+    expect(held.vevents()[0]).toContain(moved);
+  });
+
+  // Versions up to 5.2.0 deleted the occurrence of a day so, at noon: it is still there
+  it('leaves an occurrence that no deletion names, even at noon', async () => {
+    const { call, agenda } = await held.open(calendar(PARIS, vevent(...TUESDAYS, 'EXDATE:20261229T110000Z')));
+    await call('update_event', { uid: 'point', start: '2026-12-29T12:00:00+01:00' });
+    expect(await agenda('2026-12-28 to 2026-12-30')).toEqual(['Point: Tue, Dec 29, 12:00 PM - 1:00 PM (Europe/Paris)']);
+  });
+
+  // An event ends at a DTEND or after a DURATION, never both (RFC 5545)
+  it.each([
+    [{ start: '2026-12-29T14:00:00+01:00' }, [
+      ['DURATION:PT1H', 'DTSTART;TZID=Europe/Paris:20261201T140000'], ['DURATION:PT1H', 'DTSTART;TZID=Europe/Paris:20261208T140000'],
+    ]],
+    [{ end: '2026-12-29T11:30:00+01:00' }, [
+      ['DTSTART;TZID=Europe/Paris:20261201T100000', 'DTEND;TZID=Europe/Paris:20261201T113000'],
+      ['DTSTART;TZID=Europe/Paris:20261208T100000', 'DTEND;TZID=Europe/Paris:20261208T113000'],
+    ]],
+  ])('moves a series that has a duration: %o', async (times, expected) => {
+    const { call } = await held.open(calendar(
+      PARIS, vevent('SUMMARY:Point', 'DURATION:PT1H', 'DTSTART;TZID=Europe/Paris:20261201T100000', 'RRULE:FREQ=WEEKLY'),
+      vevent('SUMMARY:Renamed', 'DURATION:PT1H', 'RECURRENCE-ID;TZID=Europe/Paris:20261208T100000', 'DTSTART;TZID=Europe/Paris:20261208T100000'),
+    ));
+    expect(await call('update_event', { uid: 'point', ...times })).toMatchObject({ isError: false });
+    expect(spans()).toEqual(expected);
+  });
+
+  it('moves a series that ends in another time zone', async () => {
+    const { call } = await held.open(calendar(
+      PARIS, NEW_YORK, vevent('SUMMARY:Flight', 'DTSTART;TZID=Europe/Paris:20261201T100000', 'DTEND;TZID=America/New_York:20261201T120000', 'RRULE:FREQ=WEEKLY'),
+    ));
+    await call('update_event', { uid: 'point', start: '2026-12-29T11:00:00+01:00' });
+    expect(spans()).toEqual([['DTSTART;TZID=Europe/Paris:20261201T110000', 'DTEND;TZID=Europe/Paris:20261201T190000']]);
+  });
+
+  /** The occurrence of a day, changed alone: its times are given on the clock of Paris */
+  const changed = (day: string, start: string, end: string, ...lines: string[]) =>
+    vevent(`RECURRENCE-ID;TZID=Europe/Paris:${day}T100000`, `DTSTART;TZID=Europe/Paris:${start}`, `DTEND;TZID=Europe/Paris:${end}`, ...lines);
+
+  it.each(['2026-12-29', '2026-12-08'])('moves the occurrences that were changed alone, unless they were given another time: by the one of %s', async (day) => {
+    const { call, agenda } = await held.open(calendar(
+      PARIS, vevent(...TUESDAYS),
+      changed('20261208', '20261208T100000', '20261208T110000', 'SUMMARY:Renamed', 'SEQUENCE:2'),
+      changed('20261215', '20261215T100000', '20261215T120000', 'SUMMARY:Longer'),
+      changed('20261222', '20261223T160000', '20261223T173000', 'SUMMARY:Moved'),
+      changed('20270105', '20270105T100000', '20270105T110000', 'SUMMARY:Cancelled', 'STATUS:CANCELLED'),
+    ));
+    await call('update_event', { uid: 'point', start: `${day}T14:00:00+01:00`, end: `${day}T14:45:00+01:00` });
+    expect(await agenda('2026-11-20 to 2027-01-13')).toEqual([
+      'Point: Tue, Dec 1, 2:00 PM - 2:45 PM (Europe/Paris)',
+      'Renamed: Tue, Dec 8, 2:00 PM - 2:45 PM (Europe/Paris)',
+      'Longer: Tue, Dec 15, 2:00 PM - 4:00 PM (Europe/Paris)',
+      'Moved: Wed, Dec 23, 4:00 PM - 5:30 PM (Europe/Paris)',
+      'Point: Tue, Dec 29, 2:00 PM - 2:45 PM (Europe/Paris)',
+      'Point: Tue, Jan 12, 2:00 PM - 2:45 PM (Europe/Paris)',
+    ]);
+    // each one is a new version for its guests
+    expect(held.vevents().map((lines) => lines.filter((line) => /^(DTSTAMP|SEQUENCE)/.test(line)).sort())).toEqual(
+      [1, 3, 1, 1, 1].map((sequence) => ['DTSTAMP:20261226T090000Z', `SEQUENCE:${sequence}`]),
+    );
+  });
+
+  // In UTC without the "Z": on Tuesday the 8th at 10:00 in Paris, and on Wednesday the 16th at 14:00
+  it('moves the occurrences that versions 3.0 to 5.2.0 changed alone', async () => {
+    const { call } = await held.open(calendar(
+      PARIS, vevent(...TUESDAYS),
+      vevent('RECURRENCE-ID:20261208T090000', 'DTSTART:20261208T090000', 'DTEND:20261208T100000', 'SUMMARY:Renamed'),
+      vevent('RECURRENCE-ID:20261215T090000', 'DTSTART:20261216T130000', 'DTEND:20261216T140000', 'SUMMARY:Moved'),
+    ));
+    await call('update_event', { uid: 'point', start: '2026-12-29T11:00:00+01:00' });
+    expect(held.vevents().slice(1)).toEqual([
+      expect.arrayContaining(['RECURRENCE-ID;TZID=Europe/Paris:20261208T110000', 'DTSTART;TZID=Europe/Paris:20261208T110000', 'DTEND;TZID=Europe/Paris:20261208T120000']),
+      expect.arrayContaining(['RECURRENCE-ID;TZID=Europe/Paris:20261215T110000', 'DTSTART:20261216T130000Z', 'DTEND:20261216T140000Z']),
+    ]);
+  });
+
+  // The user sees it that Wednesday: taken for the new day of the one of Tuesday, it would move them all to Wednesdays
+  it.each([
+    [{ start: '2026-12-23T15:00:00+01:00' }, ['20261223T160000', '20261223T173000'], '2026-12-23 16:00'],
+    [{ end: '2026-12-24T01:00:00+01:00' }, ['20261223T230000', '20261224T003000'], '2026-12-23 23:00'],
+  ])('does not move a series by an occurrence that was moved alone: %o', async (times, [start, end], occurrence) => {
+    const { call } = await held.open(calendar(PARIS, vevent(...TUESDAYS), changed('20261222', start, end, 'SUMMARY:Moved')));
+    const before = held.stored;
+    expect(await call('update_event', { uid: 'point', ...times })).toEqual({
+      isError: true,
+      text: `The occurrence of "Point" on ${occurrence} was moved alone. Call again with the new times of another one: the whole series moves as it does.`,
+    });
+    expect([held.stored, held.prompts]).toEqual([before, []]);
+  });
+
+  it('does not move a series on whole days by an occurrence that was moved alone', async () => {
+    const { call } = await held.open(calendar(
+      vevent('SUMMARY:Point', 'DTSTART;VALUE=DATE:20261201', 'RRULE:FREQ=WEEKLY'),
+      vevent('SUMMARY:Moved', 'RECURRENCE-ID;VALUE=DATE:20261222', 'DTSTART;VALUE=DATE:20261223'),
+    ));
+    expect((await call('update_event', { uid: 'point', start: '2026-12-23' })).text).toContain('The occurrence of "Point" on 2026-12-23 was moved alone.');
   });
 });
