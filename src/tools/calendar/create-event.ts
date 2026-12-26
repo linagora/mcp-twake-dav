@@ -12,6 +12,7 @@ import { ConflictError } from '../../errors.js';
 import { buildICalString } from '../../transformers/event-builder.js';
 import { approverFor } from '../../approval.js';
 import { endProblem, readEventDate } from './user-dates.js';
+import { readRule } from './user-rule.js';
 import { defaultCalendarText } from './utils.js';
 import { nextDay } from './whole-days.js';
 import { isAllCalendars, isCalendarGroup } from '../../caldav/access.js';
@@ -53,7 +54,7 @@ export function registerCreateEventTool(
           : 'Defaults to the first calendar you may write to.')
       ),
       allDay: z.boolean().optional().describe('If true, creates an all-day event (DATE format instead of DATE-TIME)'),
-      recurrence: z.string().optional().describe('RRULE recurrence string (e.g., "FREQ=WEEKLY;BYDAY=MO", "FREQ=DAILY;COUNT=5")'),
+      recurrence: z.string().optional().describe('RRULE recurrence string (e.g., "FREQ=WEEKLY;BYDAY=MO", "FREQ=DAILY;COUNT=5", "FREQ=DAILY;UNTIL=20270116"). The event must start on a date of the rule: on a Monday for "FREQ=WEEKLY;BYDAY=MO".'),
       attendees: z
         .array(
           z.object({
@@ -101,6 +102,8 @@ export function registerCreateEventTool(
         if (problem) {
           return { content: [{ type: 'text' as const, text: problem }], isError: true };
         }
+
+        const recurrence = params.recurrence?.trim() ? readRule(params.recurrence, allDay) : undefined;
 
         // Attendees require a configured organizer
         const attendees = params.attendees ?? [];
@@ -174,7 +177,7 @@ export function registerCreateEventTool(
           description: params.description,
           location: params.location,
           allDay,
-          recurrence: params.recurrence,
+          recurrence,
           timezone: userTimezone,
           organizer,
           attendees,
@@ -188,7 +191,7 @@ export function registerCreateEventTool(
             ['when', approver.span(startDate, endDate, allDay)],
             ['location', params.location],
             ['description', params.description],
-            ['recurrence', params.recurrence],
+            ['recurrence', recurrence],
             ['attendees', approver.notified(attendees.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)), 'invitation_sent')],
           ],
         });
@@ -204,7 +207,7 @@ export function registerCreateEventTool(
         const calendarText = destination ? ` in calendar "${destination}"` : '';
         const locationText = params.location ? `\nLocation: ${params.location}` : '';
         const descriptionText = params.description ? `\nDescription: ${params.description}` : '';
-        const recurrenceText = params.recurrence ? `\nRecurrence: ${params.recurrence}` : '';
+        const recurrenceText = recurrence ? `\nRecurrence: ${recurrence}` : '';
         const attendeesText = attendees.length > 0
           ? `\nAttendees (invitation sent by the server): ${attendees.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)).join(', ')}`
           : '';

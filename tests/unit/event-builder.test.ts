@@ -65,11 +65,12 @@ describe('buildICalString', () => {
   it('includes all optional fields when provided', () => {
     const input: CreateEventInput = {
       title: 'Project Review',
-      start: '2025-03-20T09:00:00Z',
-      end: '2025-03-20T10:00:00Z',
+      start: '2025-03-17T09:00:00Z',
+      end: '2025-03-17T10:00:00Z',
       description: 'Quarterly review notes',
       location: 'Room A',
       recurrence: 'FREQ=WEEKLY;BYDAY=MO',
+      timezone: 'Europe/Paris',
     };
 
     const result = buildICalString(input);

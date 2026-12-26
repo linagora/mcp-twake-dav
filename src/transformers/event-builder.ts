@@ -78,9 +78,7 @@ export function buildICalString(input: CreateEventInput): string {
 
   // Set recurrence rule if provided
   if (input.recurrence !== undefined) {
-    const rrule = ICAL.Recur.fromString(input.recurrence);
-    if (rrule.until && !event.startDate.isDate) rrule.until = untilInUtc(rrule.until, event.startDate.zone);
-    vevent.updatePropertyWithValue('rrule', rrule);
+    vevent.updatePropertyWithValue('rrule', ruleFrom(event.startDate, input.recurrence));
   }
 
   // Organizer + attendees (scheduling). The organizer is also listed as an
@@ -113,6 +111,63 @@ export function buildICalString(input: CreateEventInput): string {
   }
 
   return vcalendar.toString();
+}
+
+/**
+ * The rule of a series that starts then
+ *
+ * @throws Error when the rule ends before, when one of its months does not have its day, or when the start is not one of
+ *   its dates, as RFC 5545 leaves its occurrences undefined then
+ */
+function ruleFrom(start: ICAL.Time, recurrence: string): ICAL.Recur {
+  const rrule = ICAL.Recur.fromString(recurrence);
+  if (rrule.until && !start.isDate) rrule.until = untilInUtc(rrule.until, start.zone);
+  if (rrule.until && rrule.until.compare(start) < 0) {
+    throw new Error(`Could not repeat the event with ${recurrence}: it ends before the event starts, on ${start}. Please use a later UNTIL.`);
+  }
+  const missing = missingDay(rrule, start);
+  if (missing) {
+    throw new Error(`Could not repeat the event with ${recurrence}: there is no ${missing}. For the last day of a month, please use BYMONTHDAY=-1, with FREQ=YEARLY and one BYMONTH, or with FREQ=MONTHLY, and INTERVAL=3 for quarters.`);
+  }
+  const first = firstDate(rrule, start);
+  if (first?.compare(start) !== 0) {
+    throw new Error(`The event must start on a date of its recurrence: ${start} is not a date of ${recurrence}${first ? `. The next one is ${first}.` : ', and no date was found after it.'}`);
+  }
+  return rrule;
+}
+
+/** The first date of a rule from a day on, whatever its INTERVAL, which counts from the start of the series */
+function firstDate(rrule: ICAL.Recur, from: ICAL.Time): ICAL.Time | undefined {
+  const rule = rrule.clone();
+  rule.interval = 1;
+  rule.count = null;
+  const dates = rule.iterator(from);
+  // ical.js may give the first day even if the rule does not allow it
+  return [dates.next()?.clone(), dates.next()?.clone()].find((date) => date && allows(rule, date));
+}
+
+/** A day a yearly rule gives to a month that does not have it: "31 in month 6", which ical.js takes for 1 July */
+function missingDay(rrule: ICAL.Recur, start: ICAL.Time): string | undefined {
+  const { BYMONTH = [start.month], BYMONTHDAY, BYDAY, BYYEARDAY } = rrule.parts;
+  if (rrule.freq !== 'YEARLY') return undefined;
+  const days: number[] = BYMONTHDAY ?? (BYDAY || BYYEARDAY ? [] : [start.day]);
+  // ical.js leaves 29 February out of the other years, as it should, but only when the rule gives this date and no other
+  const year = BYMONTHDAY?.length === 1 && BYMONTH.length === 1 ? 2028 : 2027;
+  return BYMONTH.flatMap((month) => days.filter((day) => day > ICAL.Time.daysInMonth(month, year)).map((day) => `${day} in month ${month}${day === 29 ? ', except in leap years' : ''}`))[0];
+}
+
+/** Whether a date ical.js gives first passes what limits the rule: its months, its days, and its BYSETPOS among the days of the month */
+function allows(rrule: ICAL.Recur, date: ICAL.Time): boolean {
+  const iterator = rrule.iterator(date);
+  iterator.last = date.clone();
+  const { BYMONTH, BYSETPOS } = rrule.parts;
+  if (!iterator.check_contracting_rules() || (BYMONTH && !BYMONTH.includes(date.month))) return false;
+  if (!BYSETPOS) return true;
+
+  const days = Array.from({ length: ICAL.Time.daysInMonth(date.month, date.year) }, (_, i) => i + 1)
+    .filter((day) => iterator.is_day_in_byday(ICAL.Time.fromData({ year: date.year, month: date.month, day, isDate: true })));
+  const place = days.indexOf(date.day);
+  return BYSETPOS.includes(place + 1) || BYSETPOS.includes(place - days.length);
 }
 
 /**
