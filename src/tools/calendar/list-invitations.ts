@@ -9,7 +9,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Logger } from 'pino';
 import type { CalendarService } from '../../caldav/calendar-service.js';
-import * as chrono from 'chrono-node';
+import { readEnglish } from './english-dates.js';
 import { isFrench, readFrenchMoment } from './french-dates.js';
 
 /**
@@ -56,7 +56,7 @@ export function registerListInvitationsTool(
           // not parseMoment(): it reads "week 3" as 1 March 2001, and no invitation would be pending then
           const now = new Date();
           const read = (text: string, side: 'from' | 'to') =>
-            isFrench(text) ? readFrenchMoment(text, now, side) : chrono.parseDate(text, now);
+            isFrench(text) ? readFrenchMoment(text, now, side) : readEnglish(text, now)[0]?.start.date();
           const startDate = read(params.timeRange.start, 'from');
           const endDate = read(params.timeRange.end, 'to');
 

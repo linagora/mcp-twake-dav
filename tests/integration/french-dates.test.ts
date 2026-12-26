@@ -94,23 +94,33 @@ describe('dates in French, in the calendar tools', () => {
     for (const line of lines) expect(sent('PUT')).toContain(line);
   });
 
-  // It is a Monday, and new Date() makes it 28 December 2001
-  const wrong = 'mardi 28 decembre';
-  it.each<[string, Record<string, unknown>]>([
-    ['get_events_in_range', { when: wrong }],
-    ['search_events', { query: 'a', when: wrong }],
-    ['check_availability', { start: wrong, end: 'demain' }],
-    ['check_availability', { start: 'demain', end: wrong }],
-    ['list_invitations', { timeRange: { start: wrong, end: 'demain' } }],
-    ['create_event', { title: 'x', start: wrong, end: 'demain' }],
-    ['update_event', { uid: 'saturday', start: wrong }],
-    ['update_event', { uid: 'saturday', end: wrong }],
-    ['update_event', { uid: 'tuesdays', instanceDate: wrong, title: 'x' }],
-    ['delete_event', { uid: 'tuesdays', instanceDate: wrong }],
-  ])('%s refuses the wrong day in %j', async (name, args) => {
-    const { isError, text } = await call(name, args);
+  describe.each([
+    ['mardi 28 decembre', 'which is a Monday, and which new Date() makes 28 December 2001'],
+    ['05/01/2027', 'which is 5 January in French and 1 May in American English'],
+  ])('%s, %s', (wrong) => {
+    it.each<[string, Record<string, unknown>]>([
+      ['get_events_in_range', { when: wrong }],
+      ['search_events', { query: 'a', when: wrong }],
+      ['check_availability', { start: wrong, end: 'demain' }],
+      ['check_availability', { start: 'demain', end: wrong }],
+      ['list_invitations', { timeRange: { start: wrong, end: 'demain' } }],
+      ['create_event', { title: 'x', start: wrong, end: 'demain' }],
+      ['update_event', { uid: 'saturday', start: wrong }],
+      ['update_event', { uid: 'saturday', end: wrong }],
+      ['update_event', { uid: 'tuesdays', instanceDate: wrong, title: 'x' }],
+      ['delete_event', { uid: 'tuesdays', instanceDate: wrong }],
+    ])('%s refuses it in %j', async (name, args) => {
+      const { isError, text } = await call(name, args);
+      expect(isError).toBe(true);
+      expect(text).toContain(wrong);
+      expect(sent('PUT')).toBe('');
+    });
+  });
+
+  it('create_event refuses an end that is two dates, where it replaces one it cannot read', async () => {
+    const { isError, text } = await call('create_event', { title: 'x', start: 'demain à 14h30', end: '05/01/2027 18:00' });
     expect(isError).toBe(true);
-    expect(text).toContain(wrong);
+    expect(text).toContain('YYYY-MM-DD');
     expect(sent('PUT')).toBe('');
   });
 });

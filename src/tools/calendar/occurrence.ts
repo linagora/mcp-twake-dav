@@ -6,12 +6,12 @@
  * in another time zone. So the date is looked up among the occurrences the tools list, as they show them.
  */
 
-import * as chrono from 'chrono-node';
 import ICAL from 'ical.js';
 import type { Logger } from 'pino';
 import type { Approver } from '../../approval.js';
 import { hasRange } from '../../transformers/recurrence.js';
 import type { EventDTO } from '../../types/dtos.js';
+import { readEnglish } from './english-dates.js';
 import { isFrench, readFrenchMoment } from './french-dates.js';
 import { endAfter, expandEvents, getStartOfDay, listedOnce } from './utils.js';
 
@@ -44,9 +44,9 @@ function readDate(expression: string, allDay: boolean, approver: Approver): stri
     return from && format(approver.date(from, true), from.toTimeString(), +from === +readFrenchMoment(expression, clock, 'to')!);
   }
 
-  const parsed = chrono.parse(expression, clock)[0]?.start;
+  const parsed = readEnglish(expression, clock)[0]?.start;
   if (!parsed) return null;
-  if (parsed.isCertain('timezoneOffset') && !allDay) return approver.date(chrono.parseDate(expression, now)!);
+  if (parsed.isCertain('timezoneOffset') && !allDay) return approver.date(readEnglish(expression, now)[0].start.date());
   const [year, month, day, hour, minute] = (['year', 'month', 'day', 'hour', 'minute'] as const).map((part) => parsed.get(part)!);
   // counted in UTC, which has every hour: the clocks may skip this one where this process is
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute));
