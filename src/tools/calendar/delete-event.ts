@@ -11,7 +11,8 @@ import type { CalendarService } from '../../caldav/calendar-service.js';
 import { ConflictError } from '../../errors.js';
 import { addExdateToEvent } from '../../transformers/event-builder.js';
 import { approverFor } from '../../approval.js';
-import { defaultCalendarText, parseMoment } from './utils.js';
+import { findOccurrence } from './occurrence.js';
+import { defaultCalendarText } from './utils.js';
 
 
 /** True when the event is a recurring series or an occurrence of one. */
@@ -105,25 +106,19 @@ export function registerDeleteEventTool(
             };
           }
 
-          const parsedInstanceDate = parseMoment(params.instanceDate);
-          if (!parsedInstanceDate) {
-            return {
-              content: [{
-                type: 'text' as const,
-                text: `Could not parse instanceDate: "${params.instanceDate}". Use natural language (e.g., "Friday", "next Tuesday") or ISO 8601 format.`,
-              }],
-              isError: true,
-            };
+          const occurrence = findOccurrence(event, params.instanceDate, approverFor(server), logger);
+          if (typeof occurrence === 'string') {
+            return { content: [{ type: 'text' as const, text: occurrence }], isError: true };
           }
 
-          // Add EXDATE to master event (does NOT delete the resource)
-          const updatedRaw = addExdateToEvent(event._raw, parsedInstanceDate);
+          // Exclude the occurrence from the series (does NOT delete the resource)
+          const updatedRaw = addExdateToEvent(event._raw, occurrence.slot);
 
           const refused = await approverFor(server).gate({
             action: 'delete_occurrence',
             details: [
               ['event', approverFor(server).eventLine(event)],
-              ['occurrence', approverFor(server).date(parsedInstanceDate, event.allDay)],
+              ['occurrence', occurrence.start],
               ['notified', approverFor(server).notified(event.attendees, 'cancel_sent')],
             ],
           });
@@ -131,12 +126,12 @@ export function registerDeleteEventTool(
           // Update event using calendarService.updateEvent (not deleteEvent!)
           await calendarService.updateEvent(event.url, updatedRaw, event.etag!);
 
-          logger.info({ uid: params.uid, instanceDate: parsedInstanceDate.toISOString() }, 'Single occurrence deleted (EXDATE added)');
+          logger.info({ uid: params.uid, instanceDate: occurrence.start }, 'Single occurrence deleted');
 
           return {
             content: [{
               type: 'text' as const,
-              text: `Occurrence deleted: ${event.summary} on ${parsedInstanceDate.toLocaleDateString()}\n\nThe recurring series continues; only this occurrence was removed.`,
+              text: `Occurrence deleted: ${occurrence.event.summary} on ${occurrence.start}\n\nThe recurring series continues; only this occurrence was removed.`,
             }],
           };
         }

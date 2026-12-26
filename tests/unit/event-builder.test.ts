@@ -18,7 +18,6 @@ import {
   addAlarmToEvent,
   removeAlarmFromEvent,
   removeAllAlarmsFromEvent,
-  matchRecurrenceIdFormat,
   createExceptionVevent,
   addExdateToEvent,
 } from '../../src/transformers/event-builder.js';
@@ -377,6 +376,16 @@ describe('updateICalString', () => {
     expect(event.location).toBe('Old Location');
   });
 
+  it('replaces the duration of an event by its new end', () => {
+    const raw = createSampleEvent().replace('DTEND:20250315T150000Z', 'DURATION:PT1H');
+
+    const result = updateICalString(raw, { end: new Date('2025-03-15T16:00:00Z') });
+
+    // RFC 5545 forbids both in one event
+    expect(result).toContain('\r\nDTEND:20250315T160000Z\r\n');
+    expect(result).not.toContain('DURATION');
+  });
+
   it('does NOT modify undefined fields', () => {
     const raw = createSampleEvent();
     const changes: UpdateEventInput = {
@@ -725,75 +734,6 @@ describe('removeAllAlarmsFromEvent', () => {
   });
 });
 
-describe('matchRecurrenceIdFormat', () => {
-  it('matches DATE format (isDate: true)', () => {
-    // All-day master event with DATE format
-    const masterDtstart = ICAL.Time.fromData({
-      year: 2025,
-      month: 3,
-      day: 15,
-      isDate: true,
-    });
-    const instanceDate = new Date('2025-03-17T00:00:00Z');
-
-    const result = matchRecurrenceIdFormat(masterDtstart, instanceDate);
-
-    expect(result).toBeInstanceOf(ICAL.Time);
-    expect(result.isDate).toBe(true);
-    expect(result.year).toBe(2025);
-    expect(result.month).toBe(3);
-    expect(result.day).toBe(17);
-  });
-
-  it('matches DATE-TIME with UTC (zone is UTC)', () => {
-    // Master event with UTC DATE-TIME
-    const masterDtstart = ICAL.Time.fromJSDate(new Date('2025-03-15T14:00:00Z'), true);
-
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
-
-    const result = matchRecurrenceIdFormat(masterDtstart, instanceDate);
-
-    expect(result).toBeInstanceOf(ICAL.Time);
-    expect(result.isDate).toBe(false);
-    expect(result.zone.tzid).toBe('UTC');
-    expect(result.toJSDate().toISOString()).toBe('2025-03-17T14:00:00.000Z');
-  });
-
-  it('matches DATE-TIME with TZID (preserves timezone name)', () => {
-    // Master event with TZID (America/New_York)
-    const masterDtstart = ICAL.Time.fromData({
-      year: 2025,
-      month: 3,
-      day: 15,
-      hour: 10,
-      minute: 0,
-      second: 0,
-      isDate: false,
-    });
-    // Manually set timezone to simulate TZID
-    const tz = ICAL.Timezone.utcTimezone; // Use UTC as proxy for test
-    masterDtstart.zone = tz;
-
-    const instanceDate = new Date('2025-03-17T10:00:00Z');
-
-    const result = matchRecurrenceIdFormat(masterDtstart, instanceDate);
-
-    expect(result).toBeInstanceOf(ICAL.Time);
-    expect(result.isDate).toBe(false);
-    // Zone should be copied from master
-    expect(result.zone).toBe(masterDtstart.zone);
-  });
-
-  it('returns ICAL.Time object', () => {
-    const masterDtstart = ICAL.Time.fromJSDate(new Date('2025-03-15T14:00:00Z'), true);
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
-
-    const result = matchRecurrenceIdFormat(masterDtstart, instanceDate);
-
-    expect(result).toBeInstanceOf(ICAL.Time);
-  });
-});
-
 describe('createExceptionVevent', () => {
   const recurringEventRaw = [
     'BEGIN:VCALENDAR',
@@ -821,7 +761,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('creates exception with RECURRENCE-ID matching master DTSTART format', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z'); // 3rd instance
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z'); // 3rd instance
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified Standup' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -842,7 +782,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('exception has same UID as master', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -855,7 +795,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('exception has NO RRULE property', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -887,7 +827,7 @@ describe('createExceptionVevent', () => {
       'END:VCALENDAR',
     ].join('\r\n');
 
-    const instanceDate = new Date('2025-03-16T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-16T14:00:00Z');
     const result = createExceptionVevent(rawWithRdate, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -915,7 +855,7 @@ describe('createExceptionVevent', () => {
       'END:VCALENDAR',
     ].join('\r\n');
 
-    const instanceDate = new Date('2025-03-16T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-16T14:00:00Z');
     const result = createExceptionVevent(rawWithExdate, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -926,7 +866,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('exception applies title change', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Special Standup' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -937,7 +877,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('exception applies start/end change (rescheduled instance)', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const newStart = new Date('2025-03-17T16:00:00Z'); // Rescheduled 2 hours later
     const newEnd = new Date('2025-03-17T17:00:00Z');
 
@@ -958,7 +898,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('exception clones VALARMs from master (default behavior)', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -974,7 +914,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('exception skips VALARM clone when cloneAlarms: false', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified' }, { cloneAlarms: false });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -987,7 +927,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('master VEVENT remains unchanged (two VEVENTs in result)', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -1012,7 +952,7 @@ describe('createExceptionVevent', () => {
   });
 
   it('RECURRENCE-ID value is original instance date (not new time)', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z'); // Original instance time
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z'); // Original instance time
     const newStart = new Date('2025-03-17T16:00:00Z'); // Rescheduled time
 
     const result = createExceptionVevent(recurringEventRaw, instanceDate, {
@@ -1036,7 +976,7 @@ describe('createExceptionVevent', () => {
   it('exception has fresh DTSTAMP', () => {
     vi.setSystemTime(new Date('2025-02-01T12:00:00Z'));
 
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -1048,8 +988,8 @@ describe('createExceptionVevent', () => {
     expect(dtstamp.toJSDate().toISOString()).toBe('2025-02-01T12:00:00.000Z');
   });
 
-  it('exception has SEQUENCE:0', () => {
-    const instanceDate = new Date('2025-03-17T14:00:00Z');
+  it('exception has a SEQUENCE above the one of its series', () => {
+    const instanceDate = ICAL.Time.fromString('2025-03-17T14:00:00Z');
     const result = createExceptionVevent(recurringEventRaw, instanceDate, { title: 'Modified' });
 
     const comp = new ICAL.Component(ICAL.parse(result));
@@ -1057,7 +997,7 @@ describe('createExceptionVevent', () => {
     const exception = vevents.find(v => v.getFirstProperty('recurrence-id'));
 
     const sequence = exception!.getFirstPropertyValue('sequence');
-    expect(sequence).toBe(0);
+    expect(sequence).toBe(1);
   });
 });
 
@@ -1074,7 +1014,7 @@ RRULE:FREQ=DAILY;COUNT=10
 SUMMARY:Daily Standup
 END:VEVENT
 END:VCALENDAR`;
-    const instanceDate = new Date('2026-02-05T10:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2026-02-05T10:00:00Z');
     const result = addExdateToEvent(raw, instanceDate);
 
     const jCalData = ICAL.parse(result);
@@ -1099,7 +1039,7 @@ EXDATE:20260203T100000Z
 SUMMARY:Daily Standup
 END:VEVENT
 END:VCALENDAR`;
-    const instanceDate = new Date('2026-02-05T10:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2026-02-05T10:00:00Z');
     const result = addExdateToEvent(raw, instanceDate);
 
     const jCalData = ICAL.parse(result);
@@ -1122,7 +1062,7 @@ RRULE:FREQ=WEEKLY;COUNT=10
 SUMMARY:Weekly Review
 END:VEVENT
 END:VCALENDAR`;
-    const instanceDate = new Date('2026-02-08');
+    const instanceDate = ICAL.Time.fromString('2026-02-08');
     const result = addExdateToEvent(raw, instanceDate);
 
     const jCalData = ICAL.parse(result);
@@ -1140,6 +1080,11 @@ VERSION:2.0
 PRODID:-//Test//Test//EN
 BEGIN:VTIMEZONE
 TZID:Europe/Paris
+BEGIN:STANDARD
+DTSTART:19701025T030000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+END:STANDARD
 END:VTIMEZONE
 BEGIN:VEVENT
 UID:tz-123
@@ -1149,7 +1094,7 @@ RRULE:FREQ=DAILY;COUNT=10
 SUMMARY:Paris Standup
 END:VEVENT
 END:VCALENDAR`;
-    const instanceDate = new Date('2026-02-05T09:00:00Z'); // 10:00 Paris time
+    const instanceDate = ICAL.Time.fromString('2026-02-05T09:00:00Z'); // 10:00 Paris time
     const result = addExdateToEvent(raw, instanceDate);
 
     const jCalData = ICAL.parse(result);
@@ -1157,14 +1102,14 @@ END:VCALENDAR`;
     const vevent = comp.getFirstSubcomponent('vevent');
     const exdateProp = vevent!.getFirstProperty('exdate');
     // Should have TZID parameter matching DTSTART
-    expect(exdateProp!.getParameter('tzid')).toBe('Europe/Paris');
+    expect(exdateProp!.toICALString()).toBe('EXDATE;TZID=Europe/Paris:20260205T100000');
   });
 
   it('should throw error if no VEVENT found', () => {
     const raw = `BEGIN:VCALENDAR
 VERSION:2.0
 END:VCALENDAR`;
-    const instanceDate = new Date('2026-02-05T10:00:00Z');
+    const instanceDate = ICAL.Time.fromString('2026-02-05T10:00:00Z');
     expect(() => addExdateToEvent(raw, instanceDate)).toThrow('No VEVENT component');
   });
 });

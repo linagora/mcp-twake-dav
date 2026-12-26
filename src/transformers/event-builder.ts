@@ -12,6 +12,7 @@
 import ICAL from 'ical.js';
 import { randomUUID } from 'node:crypto';
 import type { CreateEventInput, UpdateEventInput } from '../types/dtos.js';
+import { expandRecurringEvent, propertyLike, restoreUtc, slotOf } from './recurrence.js';
 
 /**
  * Build iCalendar string from CreateEventInput
@@ -142,7 +143,10 @@ export function buildICalString(input: CreateEventInput): string {
  */
 function setEventDate(vevent: ICAL.Component, name: 'dtstart' | 'dtend', date: Date): void {
   const prop = vevent.getFirstProperty(name);
-  const current = prop?.getFirstValue() as ICAL.Time | undefined;
+  // An event ends at a DTEND or after a DURATION, never both (RFC 5545)
+  if (name === 'dtend') vevent.removeAllProperties('duration');
+  // Its start tells whether it is on whole days: it may have no DTEND
+  const current = vevent.getFirstPropertyValue('dtstart') as ICAL.Time | null;
   let value: ICAL.Time;
   if (current && current.isDate) {
     value = ICAL.Time.fromData({
@@ -186,6 +190,14 @@ export function updateICalString(raw: string, changes: UpdateEventInput): string
     throw new Error('No VEVENT component found in iCalendar data');
   }
 
+  applyChanges(vevent, changes);
+
+  // Return serialized iCalendar (preserves ALL unmodified properties)
+  return comp.toString();
+}
+
+/** Write the new values of a VEVENT, as a new version of it */
+function applyChanges(vevent: ICAL.Component, changes: UpdateEventInput): void {
   // Update only specified properties (check !== undefined)
   if (changes.title !== undefined) {
     vevent.updatePropertyWithValue('summary', changes.title);
@@ -218,13 +230,19 @@ export function updateICalString(raw: string, changes: UpdateEventInput): string
     vevent.updatePropertyWithValue('rrule', rrule);
   }
 
-  // Always update DTSTAMP to current time
-  vevent.updatePropertyWithValue('dtstamp', ICAL.Time.now());
+  markChanged(vevent);
+}
+
+/** Mark a VEVENT as a new version, which replaces the copies its attendees hold: fresh dates and the next SEQUENCE */
+function markChanged(vevent: ICAL.Component): void {
+  // Always update DTSTAMP to current time, which RFC 5545 wants in UTC
+  const now = ICAL.Time.fromJSDate(new Date(), true);
+  vevent.updatePropertyWithValue('dtstamp', now);
 
   // Update LAST-MODIFIED if it exists
   const lastModProp = vevent.getFirstProperty('last-modified');
   if (lastModProp) {
-    vevent.updatePropertyWithValue('last-modified', ICAL.Time.now());
+    vevent.updatePropertyWithValue('last-modified', now);
   }
 
   // Increment SEQUENCE
@@ -233,9 +251,6 @@ export function updateICalString(raw: string, changes: UpdateEventInput): string
     ? parseInt(String(sequenceProp.getFirstValue()), 10)
     : 0;
   vevent.updatePropertyWithValue('sequence', currentSequence + 1);
-
-  // Return serialized iCalendar (preserves ALL unmodified properties)
-  return comp.toString();
 }
 
 /**
@@ -413,16 +428,17 @@ export function removeAllAlarmsFromEvent(raw: string): string {
 }
 
 /**
- * Add EXDATE property to exclude a single instance from recurring event
+ * Exclude a single occurrence from a recurring event
  *
- * Adds an EXDATE property to the master VEVENT to mark a specific occurrence
- * as deleted. EXDATE format must match master DTSTART value type and timezone.
+ * Adds an EXDATE to the master VEVENT, in the form of its DTSTART, and removes the
+ * exception VEVENT of an occurrence that was changed alone. The master is then a new
+ * version of the event (SEQUENCE, DTSTAMP).
  *
  * @param raw - Existing iCalendar string containing recurring master VEVENT
- * @param instanceDate - The specific instance date to exclude
- * @returns Updated iCalendar string with EXDATE added
+ * @param slot - The time the series gives the occurrence to exclude
+ * @returns Updated iCalendar string without the occurrence
  */
-export function addExdateToEvent(raw: string, instanceDate: Date): string {
+export function addExdateToEvent(raw: string, slot: ICAL.Time): string {
   // Parse existing iCalendar
   const jCalData = ICAL.parse(raw);
   const comp = new ICAL.Component(jCalData);
@@ -433,96 +449,48 @@ export function addExdateToEvent(raw: string, instanceDate: Date): string {
     throw new Error('No VEVENT component found in iCalendar data');
   }
 
-  // Get master DTSTART to match EXDATE format
-  const dtstartProp = vevent.getFirstProperty('dtstart');
-  const masterDtstart = dtstartProp?.getFirstValue() as ICAL.Time;
+  // The occurrence as it was changed alone, if it was
+  for (const exception of exceptionsAt(comp, vevent, slot)) comp.removeSubcomponent(exception);
 
-  // Create EXDATE value matching DTSTART format
-  const exdateTime = matchRecurrenceIdFormat(masterDtstart, instanceDate);
-
-  // Add EXDATE property
-  const exdateProp = new ICAL.Property('exdate');
-  exdateProp.setValue(exdateTime);
-
-  // Copy TZID parameter if present on DTSTART
-  const tzid = dtstartProp?.getParameter('tzid');
-  if (tzid) {
-    exdateProp.setParameter('tzid', tzid);
-  }
-
-  vevent.addProperty(exdateProp);
+  // An exception may stand on a slot its series does not give: there is then nothing more to exclude
+  const at = slot.toJSDate();
+  const [given] = expandRecurringEvent(vevent, { startDate: at, maxDate: at });
+  if (given) vevent.addProperty(propertyLike(vevent.getFirstProperty('dtstart')!, 'exdate', given));
+  markChanged(vevent);
 
   // Return serialized iCalendar
   return comp.toString();
 }
 
-/**
- * Match RECURRENCE-ID format to master DTSTART format
- *
- * Creates an ICAL.Time for RECURRENCE-ID that matches the master event's DTSTART:
- * - If master is DATE (all-day), result is DATE
- * - If master is DATE-TIME with timezone, result preserves that timezone
- * - If master is DATE-TIME with UTC (Z suffix), result is UTC
- *
- * CRITICAL: RECURRENCE-ID format MUST match master DTSTART exactly per RFC 5545.
- *
- * @param masterDtstart - The master event's DTSTART as ICAL.Time
- * @param instanceDate - The specific instance date to identify
- * @returns ICAL.Time with format matching master DTSTART
- */
-export function matchRecurrenceIdFormat(masterDtstart: ICAL.Time, instanceDate: Date): ICAL.Time {
-  if (masterDtstart.isDate) {
-    // All-day event: DATE format (no time component)
-    return ICAL.Time.fromData({
-      year: instanceDate.getUTCFullYear(),
-      month: instanceDate.getUTCMonth() + 1,
-      day: instanceDate.getUTCDate(),
-      isDate: true,
-    });
-  }
-
-  // DATE-TIME format: create from UTC components to preserve exact time
-  // Then apply master's timezone
-  const time = ICAL.Time.fromData({
-    year: instanceDate.getUTCFullYear(),
-    month: instanceDate.getUTCMonth() + 1,
-    day: instanceDate.getUTCDate(),
-    hour: instanceDate.getUTCHours(),
-    minute: instanceDate.getUTCMinutes(),
-    second: instanceDate.getUTCSeconds(),
-    isDate: false,
-  });
-
-  // Apply timezone from master DTSTART
-  if (masterDtstart.zone) {
-    time.zone = masterDtstart.zone;
-  }
-  return time;
+/** The VEVENTs that replace the occurrence of a slot: none, unless it was changed alone */
+function exceptionsAt(calendar: ICAL.Component, master: ICAL.Component, slot: ICAL.Time): ICAL.Component[] {
+  return calendar.getAllSubcomponents('vevent')
+    .filter((vevent) => vevent.hasProperty('recurrence-id') && slotOf(vevent, master).compare(slot) === 0);
 }
 
 /**
- * Create exception VEVENT for a single recurring instance
+ * Change a single occurrence of a recurring event, in an exception VEVENT
  *
- * Creates a new VEVENT with RECURRENCE-ID that overrides a specific instance
- * of a recurring event. The exception is added to the same VCALENDAR as the master.
+ * The exception carries the RECURRENCE-ID of the occurrence, in the same VCALENDAR as
+ * the master. It is created, unless the occurrence was already changed alone: its
+ * exception is then changed again.
  *
- * CRITICAL constraints:
+ * CRITICAL constraints on a new exception:
  * - Exception has RECURRENCE-ID matching master DTSTART format
- * - Exception has same UID as master
+ * - Exception is a copy of the master: same UID, attendees, alarms, status, X-props... (exceptions don't inherit)
  * - Exception has NO RRULE, RDATE, EXDATE (only master has these)
- * - VALARMs must be explicitly cloned (exceptions don't inherit)
  * - RECURRENCE-ID value is ORIGINAL instance date, not rescheduled time
  *
  * @param raw - Existing iCalendar string containing master VEVENT
- * @param instanceDate - The original instance date being modified
- * @param changes - Properties to apply to the exception (UpdateEventInput)
+ * @param slot - The time the series gives the occurrence being modified
+ * @param changes - Properties to apply to the exception: no recurrence, which only the master has
  * @param options - Optional settings (cloneAlarms: boolean, default true)
  * @returns iCalendar string with both master and exception VEVENTs
  */
 export function createExceptionVevent(
   raw: string,
-  instanceDate: Date,
-  changes: UpdateEventInput,
+  slot: ICAL.Time,
+  changes: Omit<UpdateEventInput, 'recurrence'>,
   options?: { cloneAlarms?: boolean }
 ): string {
   // Parse existing iCalendar
@@ -535,123 +503,38 @@ export function createExceptionVevent(
     throw new Error('No VEVENT component found in iCalendar data');
   }
 
-  // Extract master properties
-  const masterUid = masterVevent.getFirstPropertyValue('uid');
-  const masterDtstart = masterVevent.getFirstProperty('dtstart')?.getFirstValue() as ICAL.Time;
-  const masterDtend = masterVevent.getFirstProperty('dtend')?.getFirstValue() as ICAL.Time;
-  const masterSummary = masterVevent.getFirstPropertyValue('summary');
-  const masterDescription = masterVevent.getFirstPropertyValue('description');
-  const masterLocation = masterVevent.getFirstPropertyValue('location');
-  const masterAlarms = masterVevent.getAllSubcomponents('valarm');
+  // An occurrence already changed alone is changed again. Of several for one slot, the last is the one the tools show
+  const [changed, ...hidden] = exceptionsAt(comp, masterVevent, slot).reverse();
+  for (const exception of hidden) comp.removeSubcomponent(exception);
+  if (changed) restoreUtc(changed, masterVevent);
 
-  // Create new exception VEVENT
-  const exceptionVevent = new ICAL.Component('vevent');
-
-  // Set UID (same as master)
-  exceptionVevent.updatePropertyWithValue('uid', masterUid);
-
-  // Set RECURRENCE-ID (identifies which instance is being overridden)
-  const recurrenceId = matchRecurrenceIdFormat(masterDtstart, instanceDate);
-  exceptionVevent.updatePropertyWithValue('recurrence-id', recurrenceId);
-
-  // Set DTSTAMP (current time)
-  exceptionVevent.updatePropertyWithValue('dtstamp', ICAL.Time.now());
-
-  // Set SEQUENCE:0 for new exception
-  exceptionVevent.updatePropertyWithValue('sequence', 0);
-
-  // Apply DTSTART - if no start change, use the original instance time
-  if (changes.start !== undefined) {
-    const startDate = typeof changes.start === 'string'
-      ? new Date(changes.start)
-      : changes.start;
-    // Create from UTC components to preserve exact time
-    const startTime = ICAL.Time.fromData({
-      year: startDate.getUTCFullYear(),
-      month: startDate.getUTCMonth() + 1,
-      day: startDate.getUTCDate(),
-      hour: startDate.getUTCHours(),
-      minute: startDate.getUTCMinutes(),
-      second: startDate.getUTCSeconds(),
-      isDate: false,
-    });
-    if (masterDtstart.zone) {
-      startTime.zone = masterDtstart.zone;
-    }
-    exceptionVevent.updatePropertyWithValue('dtstart', startTime);
-  } else {
-    // Use instance date as DTSTART (same time as original occurrence)
-    const startTime = matchRecurrenceIdFormat(masterDtstart, instanceDate);
-    exceptionVevent.updatePropertyWithValue('dtstart', startTime);
+  const exceptionVevent = changed ?? comp.addSubcomponent(copyAtSlot(masterVevent, slot));
+  if (!changed && options?.cloneAlarms === false) {
+    exceptionVevent.removeAllSubcomponents('valarm');
   }
 
-  // Apply DTEND - if no end change, calculate from master duration
-  if (changes.end !== undefined) {
-    const endDate = typeof changes.end === 'string'
-      ? new Date(changes.end)
-      : changes.end;
-    // Create from UTC components to preserve exact time
-    const endTime = ICAL.Time.fromData({
-      year: endDate.getUTCFullYear(),
-      month: endDate.getUTCMonth() + 1,
-      day: endDate.getUTCDate(),
-      hour: endDate.getUTCHours(),
-      minute: endDate.getUTCMinutes(),
-      second: endDate.getUTCSeconds(),
-      isDate: false,
-    });
-    if (masterDtstart.zone) {
-      endTime.zone = masterDtstart.zone;
-    }
-    exceptionVevent.updatePropertyWithValue('dtend', endTime);
-  } else if (masterDtend) {
-    // Calculate duration from master and apply to instance
-    const masterDuration = masterDtend.subtractDate(masterDtstart);
-    const exceptionDtstart = exceptionVevent.getFirstProperty('dtstart')?.getFirstValue() as ICAL.Time;
-    const exceptionDtend = exceptionDtstart.clone();
-    exceptionDtend.addDuration(masterDuration);
-    exceptionVevent.updatePropertyWithValue('dtend', exceptionDtend);
-  }
-
-  // Apply SUMMARY - use change or master value
-  if (changes.title !== undefined) {
-    exceptionVevent.updatePropertyWithValue('summary', changes.title);
-  } else if (masterSummary) {
-    exceptionVevent.updatePropertyWithValue('summary', masterSummary);
-  }
-
-  // Apply DESCRIPTION - use change or master value
-  if (changes.description !== undefined) {
-    exceptionVevent.updatePropertyWithValue('description', changes.description);
-  } else if (masterDescription) {
-    exceptionVevent.updatePropertyWithValue('description', masterDescription);
-  }
-
-  // Apply LOCATION - use change or master value
-  if (changes.location !== undefined) {
-    exceptionVevent.updatePropertyWithValue('location', changes.location);
-  } else if (masterLocation) {
-    exceptionVevent.updatePropertyWithValue('location', masterLocation);
-  }
-
-  // CRITICAL: Do NOT set RRULE, RDATE, EXDATE on exception
-  // These properties are only on the master VEVENT
-
-  // Clone VALARMs from master if cloneAlarms !== false (default: true)
-  if (options?.cloneAlarms !== false && masterAlarms.length > 0) {
-    for (const alarm of masterAlarms) {
-      // Clone the alarm by converting to jCal and back
-      const alarmJCal = alarm.toJSON();
-      const clonedAlarm = new ICAL.Component(alarmJCal);
-      exceptionVevent.addSubcomponent(clonedAlarm);
-    }
-  }
-
-  // Add exception VEVENT to VCALENDAR
-  comp.addSubcomponent(exceptionVevent);
+  applyChanges(exceptionVevent, changes);
 
   // Return serialized iCalendar (master + exception)
   return comp.toString();
+}
+
+/** A copy of the VEVENT of a series that stands for the occurrence of a slot alone, as the series gives it */
+function copyAtSlot(master: ICAL.Component, slot: ICAL.Time): ICAL.Component {
+  const copy = new ICAL.Component(structuredClone(master.toJSON()));
+  for (const name of ['dtstart', 'dtend', 'rrule', 'rdate', 'exrule', 'exdate']) copy.removeAllProperties(name);
+  const masterStart = master.getFirstProperty('dtstart')!;
+  copy.addProperty(propertyLike(masterStart, 'recurrence-id', slot));
+  copy.addProperty(propertyLike(masterStart, 'dtstart', slot));
+
+  // It lasts exactly as long as the first one, whatever the clocks do meanwhile (RFC 5545, recurrence rules)
+  const masterEnd = master.getFirstProperty('dtend');
+  if (masterEnd) {
+    const end = slot.convertToZone(ICAL.Timezone.utcTimezone);
+    end.addDuration(new ICAL.Event(master).duration);
+    copy.addProperty(propertyLike(masterEnd, 'dtend', end));
+  }
+  return copy;
 }
 
 /**
