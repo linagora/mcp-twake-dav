@@ -13,6 +13,7 @@ import ICAL from 'ical.js';
 import { randomUUID } from 'node:crypto';
 import type { CreateEventInput, UpdateEventInput } from '../types/dtos.js';
 import { expandRecurringEvent, propertyLike, restoreUtc, slotOf } from './recurrence.js';
+import { seriesTimezone, timeInZone } from './timezone.js';
 
 /**
  * Build iCalendar string from CreateEventInput
@@ -73,7 +74,7 @@ export function buildICalString(input: CreateEventInput): string {
     event.startDate = startTime;
     event.endDate = endTime;
   } else {
-    // Regular events use DATE-TIME in UTC format
+    // Regular events use DATE-TIME
     const startDate = typeof input.start === 'string'
       ? new Date(input.start)
       : input.start;
@@ -81,10 +82,11 @@ export function buildICalString(input: CreateEventInput): string {
       ? new Date(input.end)
       : input.end;
 
-    // Use fromJSDate with UTC flag (second parameter true for UTC)
-    // This creates dates ending with 'Z' which are universally understood
-    event.startDate = ICAL.Time.fromJSDate(startDate, true);
-    event.endDate = ICAL.Time.fromJSDate(endDate, true);
+    // In UTC, dates ending with 'Z' are universally understood. But a series repeats on the clock of its
+    // time zone: in UTC, it would be at another time once the clocks change
+    const zone = input.recurrence === undefined ? ICAL.Timezone.utcTimezone : seriesTimezone(vcalendar, input.timezone, startDate);
+    event.startDate = timeInZone(startDate, zone);
+    event.endDate = timeInZone(endDate, zone);
   }
 
   // Set optional properties
@@ -99,6 +101,7 @@ export function buildICalString(input: CreateEventInput): string {
   // Set recurrence rule if provided
   if (input.recurrence !== undefined) {
     const rrule = ICAL.Recur.fromString(input.recurrence);
+    if (rrule.until && !event.startDate.isDate) rrule.until = untilInUtc(rrule.until, event.startDate.zone);
     vevent.updatePropertyWithValue('rrule', rrule);
   }
 
@@ -132,6 +135,20 @@ export function buildICalString(input: CreateEventInput): string {
   }
 
   return vcalendar.toString();
+}
+
+/**
+ * The UNTIL of a series that has times, which RFC 5545 wants in UTC: a day alone is until its end, and a time without
+ * a time zone is on the clock of the series
+ */
+function untilInUtc(until: ICAL.Time, zone: ICAL.Timezone): ICAL.Time {
+  const local = until.clone();
+  if (until.isDate) {
+    local.isDate = false;
+    local.adjust(0, 23, 59, 59);
+  }
+  if (until.zone === ICAL.Timezone.localTimezone) local.zone = zone;
+  return local.convertToZone(ICAL.Timezone.utcTimezone);
 }
 
 /**
