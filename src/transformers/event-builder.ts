@@ -48,31 +48,9 @@ export function buildICalString(input: CreateEventInput): string {
 
   // Set DTSTART and DTEND (start/end dates)
   if (input.allDay) {
-    // All-day events use DATE (not DATE-TIME)
-    const startDate = typeof input.start === 'string'
-      ? new Date(input.start)
-      : input.start;
-    const endDate = typeof input.end === 'string'
-      ? new Date(input.end)
-      : input.end;
-
-    const startTime = ICAL.Time.fromData({
-      year: startDate.getUTCFullYear(),
-      month: startDate.getUTCMonth() + 1,
-      day: startDate.getUTCDate(),
-      isDate: true, // DATE format (not DATE-TIME)
-    });
-
-    const endTime = ICAL.Time.fromData({
-      year: endDate.getUTCFullYear(),
-      month: endDate.getUTCMonth() + 1,
-      day: endDate.getUTCDate(),
-      isDate: true,
-    });
-
     // ical.js automatically sets VALUE=DATE when isDate is true
-    event.startDate = startTime;
-    event.endDate = endTime;
+    event.startDate = dayOf(input.start);
+    event.endDate = dayOf(input.end);
   } else {
     // Regular events use DATE-TIME
     const startDate = typeof input.start === 'string'
@@ -151,6 +129,12 @@ function untilInUtc(until: ICAL.Time, zone: ICAL.Timezone): ICAL.Time {
   return local.convertToZone(ICAL.Timezone.utcTimezone);
 }
 
+/** A day in the DATE format, for whole days: the one an ISO 8601 string starts with, or the one a date is on for this process */
+function dayOf(date: string | Date): ICAL.Time {
+  if (typeof date === 'string') return ICAL.Time.fromDateString(date);
+  return ICAL.Time.fromData({ year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(), isDate: true });
+}
+
 /**
  * Set DTSTART/DTEND on an existing VEVENT without mixing time models.
  *
@@ -166,12 +150,7 @@ function setEventDate(vevent: ICAL.Component, name: 'dtstart' | 'dtend', date: D
   const current = vevent.getFirstPropertyValue('dtstart') as ICAL.Time | null;
   let value: ICAL.Time;
   if (current && current.isDate) {
-    value = ICAL.Time.fromData({
-      year: date.getFullYear(),
-      month: date.getMonth() + 1,
-      day: date.getDate(),
-      isDate: true,
-    });
+    value = dayOf(date);
   } else {
     value = ICAL.Time.fromJSDate(date, true);
   }

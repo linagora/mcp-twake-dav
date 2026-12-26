@@ -11,9 +11,8 @@ import type { Logger } from 'pino';
 import type { Approver } from '../../approval.js';
 import { hasRange } from '../../transformers/recurrence.js';
 import type { EventDTO } from '../../types/dtos.js';
-import { readEnglish } from './english-dates.js';
-import { isFrench, readFrenchMoment } from './french-dates.js';
-import { endAfter, expandEvents, getStartOfDay, listedOnce } from './utils.js';
+import { endProblem, readDate } from './user-dates.js';
+import { endAfter, expandEvents, listedOnce } from './utils.js';
 
 const DAY_MS = 86_400_000;
 
@@ -23,39 +22,6 @@ export interface Occurrence {
   start: string;
   /** The time the series gives it, whatever time it was moved to */
   slot: ICAL.Time;
-}
-
-/**
- * The date and time an expression gives, on the user's clock: "2026-12-29 10:00", or "2026-12-29" when it gives
- * no time or for whole days. Null when it gives no date.
- *
- * Not parseMoment(): it reads the clock of this process, and does not tell a day from its noon.
- */
-function readDate(expression: string, allDay: boolean, approver: Approver): string | null {
-  // "today" is the user's: what their clock shows is given to both readers as a local time of this process
-  const now = new Date();
-  const today = approver.date(now);
-  const clock = new Date(today.replace(' ', 'T'));
-  const format = (day: string, time: string, timed: boolean) => (timed && !allDay ? `${day} ${time.slice(0, 5)}` : day);
-
-  if (isFrench(expression)) {
-    const from = readFrenchMoment(expression, clock, 'from');
-    // a day without a time runs from its start to its end
-    return from && format(approver.date(from, true), from.toTimeString(), +from === +readFrenchMoment(expression, clock, 'to')!);
-  }
-
-  const parsed = readEnglish(expression, clock)[0]?.start;
-  if (!parsed) return null;
-  if (parsed.isCertain('timezoneOffset') && !allDay) return approver.date(readEnglish(expression, now)[0].start.date());
-  const [year, month, day, hour, minute] = (['year', 'month', 'day', 'hour', 'minute'] as const).map((part) => parsed.get(part)!);
-  // counted in UTC, which has every hour: the clocks may skip this one where this process is
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute));
-  // chrono takes the nearest: "Friday", said on a Saturday, would be yesterday
-  if (parsed.isCertain('weekday') && !parsed.isCertain('day') && !/\b(?:last|past|previous)\b/i.test(expression) && date.toISOString().slice(0, 10) < today.slice(0, 10)) {
-    date.setUTCDate(day + 7);
-  }
-  const [read, time] = date.toISOString().split('T');
-  return format(read, time, parsed.isCertain('hour'));
 }
 
 /**
@@ -71,10 +37,12 @@ export function findOccurrence(series: EventDTO, instanceDate: string, approver:
     return `"${series.summary}" has a change that applies to an occurrence and all the later ones, which this tool cannot separate. Ask the user to do it in the Twake Calendar web app.`;
   }
 
-  const asked = readDate(instanceDate, series.allDay, approver);
-  if (!asked) return `Could not parse instanceDate: "${instanceDate}". Use natural language (e.g., "Friday", "next Tuesday") or ISO 8601 format.`;
+  const read = readDate(instanceDate, series.allDay, approver);
+  if (!read) return `Could not parse instanceDate: "${instanceDate}". Use natural language (e.g., "Friday", "next Tuesday") or ISO 8601 format.`;
+  const [day, time] = read;
+  const asked = time && !series.allDay ? `${day} ${time}` : day;
 
-  const midnight = Date.parse(asked.slice(0, 10));
+  const midnight = Date.parse(day);
   const around = (days: number): Occurrence[] => {
     const range = { start: new Date(midnight - days * DAY_MS).toISOString(), end: new Date(midnight + days * DAY_MS).toISOString() };
     return listedOnce(expandEvents([{ url: series.url, etag: series.etag, data: series._raw }], range, logger), logger)
@@ -110,11 +78,6 @@ export function newTimes(
   end: Date | undefined,
   approver: Approver,
 ): { start?: Date; end?: Date } | string {
-  if (allDay) {
-    start &&= getStartOfDay(start);
-    end &&= getStartOfDay(end);
-  }
-  const from = start ?? startDate;
-  if (end && end <= from) return `End date must be after start date. Start: ${approver.date(from, allDay)}, End: ${approver.date(end, allDay)}`;
-  return { start, end: start && !end ? endAfter(start, +endDate - +startDate, allDay) : end };
+  const problem = end && endProblem(start ?? startDate, end, allDay, approver);
+  return problem || { start, end: start && !end ? endAfter(start, +endDate - +startDate, allDay) : end };
 }

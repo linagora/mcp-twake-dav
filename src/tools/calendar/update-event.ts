@@ -13,9 +13,11 @@ import { ConflictError } from '../../errors.js';
 import { updateICalString, createExceptionVevent } from '../../transformers/event-builder.js';
 import ICAL from 'ical.js';
 import { approverFor } from '../../approval.js';
-import { findOccurrence, newTimes } from './occurrence.js';
+import { findOccurrence, newTimes, type Occurrence } from './occurrence.js';
 import { moveSeries, type MovedSeries } from './series.js';
-import { defaultCalendarText, inclusiveEnd, parseMoment } from './utils.js';
+import { endProblem, readEventDate } from './user-dates.js';
+import { defaultCalendarText } from './utils.js';
+import { inclusiveEnd } from './whole-days.js';
 
 
 /** True when the event is a recurring series or an occurrence of one. */
@@ -45,7 +47,7 @@ export function registerUpdateEventTool(
       uid: z.string().describe('The UID of the event to update. Use search_events or get_todays_schedule to find event UIDs.'),
       title: z.string().optional().describe('New event title/summary'),
       start: z.string().optional().describe('New start date/time. Supports natural language (e.g., "tomorrow at 3pm") or ISO 8601 format.'),
-      end: z.string().optional().describe('New end date/time. Supports natural language or ISO 8601 format.'),
+      end: z.string().optional().describe('New end date/time. Supports natural language or ISO 8601 format. For an all-day event, the day after its last day: 2027-01-13 for 2027-01-12 alone.'),
       description: z.string().optional().describe('New event description'),
       location: z.string().optional().describe('New event location'),
       calendar: z.string().optional().describe(
@@ -117,12 +119,35 @@ export function registerUpdateEventTool(
           };
         }
 
+        const approver = approverFor(server);
+
+        // An occurrence may be on whole days when its series is not: it is found before its new times are read
+        let occurrence: Occurrence | undefined;
+        if (params.instanceDate !== undefined) {
+          // Validate event is recurring
+          if (!event.isRecurring) {
+            return {
+              content: [{
+                type: 'text' as const,
+                text: `Cannot use instanceDate on non-recurring event. This event does not repeat.`,
+              }],
+              isError: true,
+            };
+          }
+          const found = findOccurrence(event, params.instanceDate, approver, logger);
+          if (typeof found === 'string') {
+            return { content: [{ type: 'text' as const, text: found }], isError: true };
+          }
+          occurrence = found;
+        }
+        const { allDay } = occurrence?.event ?? event;
+
         // Parse date updates if provided
         let newStartDate: Date | undefined;
         let newEndDate: Date | undefined;
 
         if (params.start !== undefined) {
-          newStartDate = parseMoment(params.start) ?? undefined;
+          newStartDate = readEventDate(params.start, 'start', allDay, approver) ?? undefined;
           if (!newStartDate) {
             return {
               content: [
@@ -137,7 +162,7 @@ export function registerUpdateEventTool(
         }
 
         if (params.end !== undefined) {
-          newEndDate = parseMoment(params.end) ?? undefined;
+          newEndDate = readEventDate(params.end, 'end', allDay, approver) ?? undefined;
           if (!newEndDate) {
             return {
               content: [
@@ -151,12 +176,10 @@ export function registerUpdateEventTool(
           }
         }
 
-        // The times of an occurrence, alone or for its whole series, are checked once it is found
-        const isPlainEvent = params.instanceDate === undefined && !event.isRecurring;
-
-        // Validate: if start is updated but end is not, check that new start is not after existing end
-        if (isPlainEvent && newStartDate !== undefined && newEndDate === undefined) {
-          if (newStartDate > event.endDate) {
+        // The times of an occurrence, alone or for its whole series, are checked by newTimes()
+        if (!event.isRecurring) {
+          // Validate: if start is updated but end is not, check that new start is not after existing end
+          if (newStartDate !== undefined && newEndDate === undefined && newStartDate > inclusiveEnd(event.endDate, allDay)) {
             return {
               content: [
                 {
@@ -167,47 +190,22 @@ export function registerUpdateEventTool(
               isError: true,
             };
           }
-        }
 
-        // Validate: if both start and end are updated, check that end is after start
-        if (isPlainEvent && newStartDate !== undefined && newEndDate !== undefined) {
-          if (newEndDate <= newStartDate) {
-            return {
-              content: [
-                {
-                  type: 'text' as const,
-                  text: `End date must be after start date. Start: ${newStartDate.toLocaleString()}, End: ${newEndDate.toLocaleString()}`,
-                },
-              ],
-              isError: true,
-            };
+          // Validate: if end is updated, check that it is after start
+          const problem = newEndDate && endProblem(newStartDate ?? event.startDate, newEndDate, allDay, approver);
+          if (problem) {
+            return { content: [{ type: 'text' as const, text: problem }], isError: true };
           }
         }
 
         // Handle single instance modification for recurring events
-        if (params.instanceDate !== undefined) {
-          // Validate event is recurring
-          if (!event.isRecurring) {
-            return {
-              content: [{
-                type: 'text' as const,
-                text: `Cannot use instanceDate on non-recurring event. This event does not repeat.`,
-              }],
-              isError: true,
-            };
-          }
-
-          const occurrence = findOccurrence(event, params.instanceDate, approverFor(server), logger);
-          if (typeof occurrence === 'string') {
-            return { content: [{ type: 'text' as const, text: occurrence }], isError: true };
-          }
-          const times = newTimes(occurrence.event, newStartDate, newEndDate, approverFor(server));
+        if (occurrence) {
+          const times = newTimes(occurrence.event, newStartDate, newEndDate, approver);
           if (typeof times === 'string') {
             return { content: [{ type: 'text' as const, text: times }], isError: true };
           }
-          const { allDay } = occurrence.event;
-          const startsOn = times.start && approverFor(server).date(times.start, allDay);
-          const endsOn = times.end && approverFor(server).date(inclusiveEnd(times.end, allDay), allDay);
+          const startsOn = times.start && approver.date(times.start, allDay);
+          const endsOn = times.end && approver.date(inclusiveEnd(times.end, allDay), allDay);
 
           // Create exception VEVENT (cloneAlarms defaults to true - RINST-03)
           const { title, description, location } = params;
@@ -225,10 +223,10 @@ export function registerUpdateEventTool(
             attendeeWarning = `\n\nNote: This event has attendees (${attendeeList}). The server may send update notifications.`;
           }
 
-          const refused = await approverFor(server).gate({
+          const refused = await approver.gate({
             action: 'update_occurrence',
             details: [
-              ['event', approverFor(server).eventLine(event)],
+              ['event', approver.eventLine(event)],
               ['occurrence', occurrence.start],
               ['changes', [
                 params.title !== undefined ? `title → ${params.title}` : undefined,
@@ -237,7 +235,7 @@ export function registerUpdateEventTool(
                 params.location !== undefined ? `location → ${params.location}` : undefined,
                 params.description !== undefined ? `description → ${params.description}` : undefined,
               ].filter(Boolean).join('\n')],
-              ['notified', approverFor(server).notified(event.attendees, 'update_sent')],
+              ['notified', approver.notified(event.attendees, 'update_sent')],
             ],
           });
           if (refused) return refused;
@@ -307,9 +305,8 @@ export function registerUpdateEventTool(
           changes.location = params.location;
         }
 
-        const approver = approverFor(server);
-        let startsOn = newStartDate && approver.date(newStartDate);
-        let endsOn = newEndDate && approver.date(newEndDate);
+        let startsOn = newStartDate && approver.date(newStartDate, allDay);
+        let endsOn = newEndDate && approver.date(inclusiveEnd(newEndDate, allDay), allDay);
 
         // The times of a series move together: what changes is told by its first occurrence, as the tools list it
         let moved: MovedSeries = { event };
@@ -319,7 +316,7 @@ export function registerUpdateEventTool(
             return { content: [{ type: 'text' as const, text: series }], isError: true };
           }
           moved = series;
-          const { startDate, endDate, allDay } = moved.event;
+          const { startDate, endDate } = moved.event;
           startsOn = +startDate === +event.startDate ? undefined : approver.date(startDate, allDay);
           endsOn = +endDate === +event.endDate ? undefined : approver.date(inclusiveEnd(endDate, allDay), allDay);
           if (moved.event === event && Object.keys(changes).length === 0) {

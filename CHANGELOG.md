@@ -7,6 +7,8 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 ### Fixed
 
 - The calendar tools refuse a date in digits whose day and month may be the other way round, and ask for it as YYYY-MM-DD: "05/01/2027" is 5 January in most countries and 1 May in the United States. They took it for 1 May, and `create_event` wrote the event there. A date that has one reading, "13/01/2027" or "05/05/2027", is read as before, and so is one with a word in French around it, "le 05/01/2027", where the day comes first.
+- An event on whole days is written on the days given, as the approval shows them. `create_event` read them in UTC: a day off on 12 January, given as midnight in Paris, went to 11 January while the approval said the 12th, and `update_event` read them on the clock of the machine. An end with a time, "2027-01-14T23:59", counts its day: the event stopped the day before, or had no day left when `update_event` ended it on its first one. The approval and the answer give the last day itself, where they gave the time or the day after. "Friday", said on a Saturday, is the next one, where it was the day before.
+- `update_event` refuses an end that is not after the start of the event when it is given alone, where it wrote it. For whole days, the refusal says that the end is the day after the last one.
 
 ## [5.2.1] - 2026-12-26
 
