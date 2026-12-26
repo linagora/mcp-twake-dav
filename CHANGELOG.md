@@ -2,6 +2,12 @@
 
 All notable changes to mcp-twake-dav are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The calendar tools refuse a date in digits whose day and month may be the other way round, and ask for it as YYYY-MM-DD: "05/01/2027" is 5 January in most countries and 1 May in the United States. They took it for 1 May, and `create_event` wrote the event there. A date that has one reading, "13/01/2027" or "05/05/2027", is read as before, and so is one with a word in French around it, "le 05/01/2027", where the day comes first.
+
 ## [5.2.1] - 2026-12-26
 
 ### Fixed

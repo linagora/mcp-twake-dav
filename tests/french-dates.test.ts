@@ -332,8 +332,13 @@ describe('English and ISO 8601 are read as before', () => {
     ['next Monday at 10am', '2026-12-28 10:00'],
     ['January 5, 2027 at 9:30', '2027-01-05 09:30'],
     ['Mar 5 at 9am', '2027-03-05 09:00'],
-    ['05/01/2027', '2027-05-01 12:00'],
+    ['Dec 22', '2026-12-22 12:00'],
+    ['Tue, Jan 5, 10:00 AM - 11:00 AM', '2027-01-05 10:00'],
+    ['tomorrow 10.05', '2026-12-26 10:05'],
+    ['tomorrow 9.10-10.10', '2026-12-26 09:10'],
     ['2027-01-05T09:30:00', '2027-01-05 09:30'],
+    ['2027-1-5', '2027-01-05 12:00'],
+    ['2027/01/05', '2027-01-05 12:00'],
     ['in 2 hours', '2026-12-25 22:00'],
   ])('%s', (expression, expected) => {
     expect(moment(expression)).toBe(expected);
@@ -345,9 +350,35 @@ describe('English and ISO 8601 are read as before', () => {
     ['tomorrow', '2026-12-26'],
     ['2026-12-26 to 2026-12-28', '2026-12-26 2026-12-28'],
     ['January 5 to January 9', '2027-01-05 2027-01-09'],
-    ['05/01/2027', '2027-05-01'],
   ])('%s, as days', (expression, expected) => {
     expect(days(expression)).toBe(expected);
+  });
+
+  it.each([
+    ['13/01/2027', '2027-01-13'],
+    ['01/13/2027', '2027-01-13'],
+    ['05/05/2027', '2027-05-05'],
+  ])('%s, the same day whether the day or the month comes first', (expression, expected) => {
+    expect(moment(expression)).toBe(`${expected} 12:00`);
+    expect(days(expression)).toBe(expected);
+  });
+
+  it.each([
+    '05/01/2027',
+    '05/01/27',
+    '5/1',
+    '05-01-2027',
+    '05.01.2027',
+    '05/01/2027 14:30',
+    'Friday 05/01/2027',
+    '05/01/2027 to 13/01/2027',
+  ])('except %s: 5 January, or 1 May', (expression) => {
+    expect(() => moment(expression)).toThrow('YYYY-MM-DD');
+    expect(() => days(expression)).toThrow('YYYY-MM-DD');
+  });
+
+  it('except a period whose end alone is two dates', () => {
+    expect(() => days('2027-01-04 to 05/01/2027')).toThrow('YYYY-MM-DD');
   });
 
   it('a month in ISO 8601, which chrono-node does not know', () => {

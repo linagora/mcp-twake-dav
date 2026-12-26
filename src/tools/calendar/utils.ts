@@ -11,7 +11,6 @@
  * - Recurrence expansion integration with Phase 2 transformers
  */
 
-import * as chrono from 'chrono-node';
 import ICAL from 'ical.js';
 import { z } from 'zod';
 import type { Logger } from 'pino';
@@ -22,6 +21,7 @@ import type { EventDTO, FreeBusyPeriod } from '../../types/dtos.js';
 import { addReadWarning, hasPartialRead } from '../../caldav/dav-fetch.js';
 import { readEventDetails, transformCalendarObject, type EventDetails } from '../../transformers/event.js';
 import { expandRecurringEvent, restoreUtc, slotOf } from '../../transformers/recurrence.js';
+import { readEnglish } from './english-dates.js';
 import { isFrench, readFrenchDays, readFrenchMoment } from './french-dates.js';
 
 /**
@@ -125,7 +125,7 @@ export function parseNaturalDateRange(expression: string, now: Date = new Date()
   }
 
   // Parse with chrono-node (forwardDate: true for future bias, explicit reference date)
-  const results = chrono.parse(expression, now, { forwardDate: true });
+  const results = readEnglish(expression, now, { forwardDate: true });
 
   // Return null if chrono couldn't parse the expression
   if (results.length === 0) {
@@ -159,10 +159,12 @@ export function parseNaturalDateRange(expression: string, now: Date = new Date()
 /**
  * The date and time an expression gives, in French, in English or in ISO 8601, or null if it gives none.
  * A French one may be a side of a period: "demain" is then the start or the end of the day, not its noon.
+ *
+ * @throws When its day and its month may be the other way round: see readEnglish()
  */
 export function parseMoment(expression: string, now: Date = new Date(), side?: 'from' | 'to'): Date | null {
   if (isFrench(expression)) return readFrenchMoment(expression, now, side);
-  const date = chrono.parseDate(expression, now) ?? new Date(expression);
+  const date = readEnglish(expression, now)[0]?.start.date() ?? new Date(expression);
   return isNaN(date.getTime()) ? null : date;
 }
 
