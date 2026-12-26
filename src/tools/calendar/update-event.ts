@@ -14,7 +14,8 @@ import { updateICalString, createExceptionVevent } from '../../transformers/even
 import ICAL from 'ical.js';
 import { approverFor } from '../../approval.js';
 import { findOccurrence, newTimes } from './occurrence.js';
-import { defaultCalendarText, parseMoment } from './utils.js';
+import { moveSeries, type MovedSeries } from './series.js';
+import { defaultCalendarText, inclusiveEnd, parseMoment } from './utils.js';
 
 
 /** True when the event is a recurring series or an occurrence of one. */
@@ -54,7 +55,7 @@ export function registerUpdateEventTool(
       instanceDate: z.string().optional().describe(
         'For recurring events only: the specific occurrence date to modify (e.g., "2026-02-05", "Tuesday"). ' +
         'When provided, only that occurrence is changed (creates exception). ' +
-        'When omitted, the ENTIRE recurring series is modified.'
+        'When omitted, the ENTIRE recurring series is modified: start and end are then the new times of the occurrence closest to them, and the others move as it does.'
       ),
     },
     {
@@ -150,11 +151,11 @@ export function registerUpdateEventTool(
           }
         }
 
-        // The times of one occurrence are checked once it is found
-        const wholeEvent = params.instanceDate === undefined;
+        // The times of an occurrence, alone or for its whole series, are checked once it is found
+        const isPlainEvent = params.instanceDate === undefined && !event.isRecurring;
 
         // Validate: if start is updated but end is not, check that new start is not after existing end
-        if (wholeEvent && newStartDate !== undefined && newEndDate === undefined) {
+        if (isPlainEvent && newStartDate !== undefined && newEndDate === undefined) {
           if (newStartDate > event.endDate) {
             return {
               content: [
@@ -169,7 +170,7 @@ export function registerUpdateEventTool(
         }
 
         // Validate: if both start and end are updated, check that end is after start
-        if (wholeEvent && newStartDate !== undefined && newEndDate !== undefined) {
+        if (isPlainEvent && newStartDate !== undefined && newEndDate !== undefined) {
           if (newEndDate <= newStartDate) {
             return {
               content: [
@@ -206,8 +207,7 @@ export function registerUpdateEventTool(
           }
           const { allDay } = occurrence.event;
           const startsOn = times.start && approverFor(server).date(times.start, allDay);
-          // the last of whole days, as the tools list them, not the day after
-          const endsOn = times.end && approverFor(server).date(allDay ? new Date(+times.end - 1) : times.end, allDay);
+          const endsOn = times.end && approverFor(server).date(inclusiveEnd(times.end, allDay), allDay);
 
           // Create exception VEVENT (cloneAlarms defaults to true - RINST-03)
           const { title, description, location } = params;
@@ -293,10 +293,11 @@ export function registerUpdateEventTool(
         if (params.title !== undefined) {
           changes.title = params.title;
         }
-        if (newStartDate !== undefined) {
+        // those of a series are written by moveSeries()
+        if (newStartDate !== undefined && !event.isRecurring) {
           changes.start = newStartDate;
         }
-        if (newEndDate !== undefined) {
+        if (newEndDate !== undefined && !event.isRecurring) {
           changes.end = newEndDate;
         }
         if (params.description !== undefined) {
@@ -306,8 +307,34 @@ export function registerUpdateEventTool(
           changes.location = params.location;
         }
 
+        const approver = approverFor(server);
+        let startsOn = newStartDate && approver.date(newStartDate);
+        let endsOn = newEndDate && approver.date(newEndDate);
+
+        // The times of a series move together: what changes is told by its first occurrence, as the tools list it
+        let moved: MovedSeries = { event };
+        if (event.isRecurring && (newStartDate || newEndDate)) {
+          const series = moveSeries(event, newStartDate, newEndDate, approver, logger);
+          if (typeof series === 'string') {
+            return { content: [{ type: 'text' as const, text: series }], isError: true };
+          }
+          moved = series;
+          const { startDate, endDate, allDay } = moved.event;
+          startsOn = +startDate === +event.startDate ? undefined : approver.date(startDate, allDay);
+          endsOn = +endDate === +event.endDate ? undefined : approver.date(inclusiveEnd(endDate, allDay), allDay);
+          if (moved.event === event && Object.keys(changes).length === 0) {
+            return {
+              content: [{
+                type: 'text' as const,
+                text: `The occurrences of "${event.summary}" already have these times: nothing was changed. To start it later, delete its first occurrences, each with delete_event and its instanceDate.`,
+              }],
+              isError: true,
+            };
+          }
+        }
+
         // Apply parse-modify-serialize on _raw
-        const updatedICalString = updateICalString(event._raw, changes);
+        const updatedICalString = updateICalString(moved.event._raw, changes);
 
         // RRULE verification: if event was recurring, verify RRULE is preserved
         if (event.isRecurring) {
@@ -332,19 +359,20 @@ export function registerUpdateEventTool(
           attendeeWarning = `\n\nNote: This event has attendees (${attendeeList}). The server may send update notifications to all attendees.`;
         }
 
-        const refused = await approverFor(server).gate({
+        const refused = await approver.gate({
           action: 'update_event',
           details: [
-            ['event', approverFor(server).eventLine(event)],
+            ['event', approver.eventLine(event)],
             ['changes', [
               params.title !== undefined ? `title → ${params.title}` : undefined,
-              newStartDate !== undefined ? `start → ${approverFor(server).date(newStartDate)}` : undefined,
-              newEndDate !== undefined ? `end → ${approverFor(server).date(newEndDate)}` : undefined,
+              startsOn !== undefined ? `start → ${startsOn}` : undefined,
+              endsOn !== undefined ? `end → ${endsOn}` : undefined,
+              moved.timeZone !== undefined ? `time zone → ${moved.timeZone}` : undefined,
               params.location !== undefined ? `location → ${params.location}` : undefined,
               params.description !== undefined ? `description → ${params.description}` : undefined,
             ].filter(Boolean).join('\n')],
-            ['recurrence', event.isRecurring ? event.recurrenceRule : undefined],
-            ['notified', approverFor(server).notified(event.attendees, 'update_sent')],
+            ['recurrence', moved.event.recurrenceRule],
+            ['notified', approver.notified(event.attendees, 'update_sent')],
           ],
         });
         if (refused) return refused;
@@ -356,11 +384,17 @@ export function registerUpdateEventTool(
         if (params.title !== undefined) {
           changedFields.push(`title: "${params.title}"`);
         }
-        if (params.start !== undefined) {
-          changedFields.push(`start: ${newStartDate!.toLocaleString()}`);
+        if (startsOn !== undefined) {
+          changedFields.push(`start: ${startsOn}`);
         }
-        if (params.end !== undefined) {
-          changedFields.push(`end: ${newEndDate!.toLocaleString()}`);
+        if (endsOn !== undefined) {
+          changedFields.push(`end: ${endsOn}`);
+        }
+        if (moved.timeZone !== undefined) {
+          changedFields.push(`time zone: ${moved.timeZone}`);
+        }
+        if (moved.rule !== undefined) {
+          changedFields.push(`recurrence: ${moved.rule}`);
         }
         if (params.description !== undefined) {
           changedFields.push(`description: "${params.description}"`);
@@ -369,7 +403,9 @@ export function registerUpdateEventTool(
           changedFields.push(`location: "${params.location}"`);
         }
 
-        const responseText = `Event updated successfully: ${event.summary}\nChanges: ${changedFields.join(', ')}${attendeeWarning}`;
+        const itsFirst = startsOn || endsOn ? ': these are the times of its first occurrence' : '';
+        const wholeSeries = moved.event === event ? '' : `\n\nThe whole series was updated${itsFirst}.`;
+        const responseText = `Event updated successfully: ${event.summary}\nChanges: ${changedFields.join(', ')}${wholeSeries}${attendeeWarning}`;
 
         logger.info({ uid: params.uid, url: event.url }, 'Event updated successfully');
 

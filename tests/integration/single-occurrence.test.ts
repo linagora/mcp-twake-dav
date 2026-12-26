@@ -3,37 +3,8 @@
  * in the form of the start of its series, which Twake Calendar's server checks, and read back from the agenda.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import pino from 'pino';
-import { createDualClients } from '../../src/caldav/client.js';
-import { CalendarService } from '../../src/caldav/calendar-service.js';
-import { AddressBookService } from '../../src/caldav/addressbook-service.js';
-import { createServer } from '../../src/server.js';
-import type { Config } from '../../src/config/schema.js';
-import { calendarObjects, startFakeDav, type FakeDav } from '../helpers/fake-dav.js';
-
-const logger = pino({ level: 'silent' });
-
-const PARIS = [
-  'BEGIN:VTIMEZONE', 'TZID:Europe/Paris',
-  'BEGIN:STANDARD', 'DTSTART:19701025T030000', 'TZOFFSETFROM:+0200', 'TZOFFSETTO:+0100', 'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU', 'END:STANDARD',
-  'BEGIN:DAYLIGHT', 'DTSTART:19700329T020000', 'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0200', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU', 'END:DAYLIGHT',
-  'END:VTIMEZONE',
-];
-const NEW_YORK = [
-  'BEGIN:VTIMEZONE', 'TZID:America/New_York',
-  'BEGIN:STANDARD', 'DTSTART:20071104T020000', 'TZOFFSETFROM:-0400', 'TZOFFSETTO:-0500', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'END:STANDARD',
-  'BEGIN:DAYLIGHT', 'DTSTART:20070311T020000', 'TZOFFSETFROM:-0500', 'TZOFFSETTO:-0400', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU', 'END:DAYLIGHT',
-  'END:VTIMEZONE',
-];
-const vevent = (...lines: string[]) => ['BEGIN:VEVENT', 'UID:point', 'DTSTAMP:20260101T000000Z', ...lines, 'END:VEVENT'];
-const calendar = (...components: string[][]) => ['BEGIN:VCALENDAR', 'VERSION:2.0', ...components.flat(), 'END:VCALENDAR', ''].join('\r\n');
-
-// Saturday 26 December 2026 at 10:00 in Paris
-const NOW = new Date('2026-12-26T09:00:00Z');
+import { describe, expect, it, vi } from 'vitest';
+import { NEW_YORK, PARIS, calendar, useAgenda, vevent } from '../helpers/agenda.js';
 
 // Tuesday 1 December 2026 at 10:00 in Paris
 const TIMES = ['DTSTART;TZID=Europe/Paris:20261201T100000', 'DTEND;TZID=Europe/Paris:20261201T110000'];
@@ -64,66 +35,19 @@ const FORMS: Array<{ form: string; times: string[]; day: string; slot: string; e
 ];
 
 describe('one occurrence of a series', () => {
-  let dav: FakeDav;
-  let clients: Awaited<ReturnType<typeof createDualClients>>;
-  /** What the calendar holds: the series of the test, then what the tools write */
-  let stored: string;
-  /** What the user was asked to approve */
-  let prompts: string[];
-  const config = { DAV_URL: '', DAV_AUTH_METHOD: 'basic', DAV_USERNAME: 'alice@example.com', DAV_PASSWORD: 'p' } as Config;
-
-  beforeAll(async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: NOW });
-    dav = await startFakeDav();
-    dav.handler = (req) => {
-      if (req.method === 'PUT') {
-        stored = req.body;
-        return { status: 204 };
-      }
-      return req.method === 'REPORT' ? calendarObjects([{ href: '/calendars/u1/Perso/point.ics', ical: stored }]) : null;
-    };
-    clients = await createDualClients({ ...config, DAV_URL: dav.url }, logger);
-  });
-
-  afterAll(async () => {
-    vi.useRealTimers();
-    await dav.close();
-  });
-
-  beforeEach(() => {
-    vi.setSystemTime(NOW);
-    prompts = [];
-  });
+  // Saturday 26 December 2026 at 10:00 in Paris
+  const held = useAgenda(new Date('2026-12-26T09:00:00Z'));
 
   /** The occurrences the calendar holds changed alone, each as the lines of its VEVENT */
-  const exceptions = () =>
-    stored.replace(/\r\n /g, '').split('BEGIN:VEVENT\r\n').slice(2).map((text) => text.split('\r\nEND:VEVENT')[0].split('\r\n'));
+  const exceptions = () => held.vevents().slice(1);
 
-  /** A calendar that holds this series, and a user who accepts what they are asked */
-  async function open(ics: string, timeZone: string | undefined = 'Europe/Paris') {
-    stored = ics;
-    const server = createServer(new CalendarService(clients.caldav, logger, config), new AddressBookService(clients.carddav, logger), logger, undefined, undefined, timeZone);
-    const client = new Client({ name: 'test', version: '1' }, { capabilities: { elicitation: { form: {} } } });
-    client.setRequestHandler(ElicitRequestSchema, async (req) => {
-      prompts.push(req.params.message);
-      return { action: 'accept', content: {} };
-    });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
-    const call = async (name: string, args: Record<string, unknown>) => {
-      const result = await client.callTool({ name, arguments: args });
-      return { isError: result.isError ?? false, text: (result as { content: Array<{ text: string }> }).content.map(({ text }) => text).join('\n') };
-    };
+  async function open(ics: string, timeZone?: string) {
+    const { call, agenda } = await held.open(ics, timeZone);
     return {
       call,
       deleteOn: (instanceDate: string, batch?: { batchId?: string }) => call('delete_event', { uid: 'point', instanceDate, ...batch }),
       changeOn: (instanceDate: string, changes: Record<string, string | undefined>) => call('update_event', { uid: 'point', instanceDate, ...changes }),
-      /** The title and time of the events listed */
-      agenda: async (when = '2026-12-28 to 2027-01-06') => {
-        const { text } = await call('get_events_in_range', { when });
-        return [...text.matchAll(/^(\S.*)\n {2}UID: .*\n {2}(.*)$/gm)].map(([, title, time]) => `${title}: ${time}`);
-      },
+      agenda: (when = '2026-12-28 to 2027-01-06') => agenda(when),
     };
   }
 
@@ -132,7 +56,7 @@ describe('one occurrence of a series', () => {
     expect(await agenda()).toEqual(['Point: Tue, Dec 29, 10:00 AM - 11:00 AM (Europe/Paris)', 'Point: Tue, Jan 5, 10:00 AM - 11:00 AM (Europe/Paris)']);
     expect(await deleteOn('2026-12-29')).toMatchObject({ isError: false });
     expect(await agenda()).toEqual(['Point: Tue, Jan 5, 10:00 AM - 11:00 AM (Europe/Paris)']);
-    expect(stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
+    expect(held.stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
   });
 
   it.each(FORMS)('delete_event excludes an occurrence in the form of its series: $form', async ({ times, day, slot, timeZone }) => {
@@ -140,7 +64,7 @@ describe('one occurrence of a series', () => {
     const [, next] = await agenda();
     expect(await deleteOn(day)).toMatchObject({ isError: false });
     expect(await agenda()).toEqual([next]);
-    expect(stored).toContain(`\r\nEXDATE${slot}\r\n`);
+    expect(held.stored).toContain(`\r\nEXDATE${slot}\r\n`);
   });
 
   it.each(FORMS)('update_event changes one occurrence in the form of its series: $form', async ({ times, day, slot, ends, timeZone }) => {
@@ -164,7 +88,7 @@ describe('one occurrence of a series', () => {
     expect(await changeOn('2026-12-29', { location: 'Room 2' })).toMatchObject({ isError: false });
     expect(exceptions()).toEqual([expect.arrayContaining([...kept, 'LOCATION:Room 2', 'SEQUENCE:4', 'DTSTAMP:20261226T090000Z'])]);
     expect(exceptions()[0].join('\n')).not.toMatch(/RRULE|RDATE|EXRULE|EXDATE/);
-    expect(stored).toContain(series.join('\r\n'));
+    expect(held.stored).toContain(series.join('\r\n'));
   });
 
   // A RECURRENCE-ID is kept as it is written: Twake Calendar's server refuses a guest who gives it a time zone
@@ -220,11 +144,11 @@ describe('one occurrence of a series', () => {
       { tool: 'update_event', arguments: { uid: 'point', instanceDate: '2027-01-05', title: 'Changed' } },
     ];
     const batchId = /"batchId":"(\w+)"/.exec((await call('approve_batch', { actions })).text)?.[1];
-    expect(prompts).toEqual([expect.stringMatching(/Occurrence: 2026-12-29 10:00\n[^]*Occurrence: 2027-01-05 10:00\n/)]);
+    expect(held.prompts).toEqual([expect.stringMatching(/Occurrence: 2026-12-29 10:00\n[^]*Occurrence: 2027-01-05 10:00\n/)]);
     expect(await deleteOn('2026-12-29', { batchId })).toMatchObject({ isError: false });
     expect(await changeOn('2027-01-05', { title: 'Changed', batchId })).toMatchObject({ isError: false });
     expect(await agenda()).toEqual(['Changed: Tue, Jan 5, 10:00 AM - 11:00 AM (Europe/Paris)']);
-    expect(prompts).toHaveLength(1);
+    expect(held.prompts).toHaveLength(1);
   });
 
   it.each<[string, string[], Record<string, string>, string]>([
@@ -234,10 +158,10 @@ describe('one occurrence of a series', () => {
     ['its new first day', TWO_DAYS, { start: '2026-12-30T09:00', end: '2026-12-30T18:00' }, 'Start: 2026-12-30, End: 2026-12-30'],
   ])('update_event refuses an end that is not after %s', async (_case, times, changes, problem) => {
     const { changeOn } = await open(calendar(PARIS, vevent(...times, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Point')));
-    const before = stored;
+    const before = held.stored;
     expect(await changeOn('2026-12-29', changes)).toEqual({ isError: true, text: `End date must be after start date. ${problem}` });
-    expect(stored).toBe(before);
-    expect(prompts).toEqual([]);
+    expect(held.stored).toBe(before);
+    expect(held.prompts).toEqual([]);
   });
 
   it.each<[string, string[], string[], string, string, string, string]>([
@@ -252,7 +176,7 @@ describe('one occurrence of a series', () => {
     const [before, next] = await agenda();
     expect(before).toBe(`Point: ${listed}`);
     expect(await changeOn('2026-12-29', { start })).toMatchObject({ isError: false });
-    expect(prompts).toEqual([expect.stringContaining(`\nOccurrence: ${occurrence}\n`)]);
+    expect(held.prompts).toEqual([expect.stringContaining(`\nOccurrence: ${occurrence}\n`)]);
     expect(await agenda()).toEqual([`Point: ${moved}`, next]);
   });
 
@@ -290,16 +214,6 @@ describe('one occurrence of a series', () => {
     expect(exceptions()).toEqual([expect.arrayContaining([dtend])]);
   });
 
-  it.each([
-    [NEW_START, 'New start time is after the existing end time. Please also update the end time.'],
-    [{ ...NEW_START, end: '2026-12-30T14:00:00+01:00' }, 'End date must be after start date.'],
-  ])('update_event still checks the new times of a whole series against its first occurrence: %o', async (times, problem) => {
-    const { call } = await open(calendar(PARIS, vevent(...TUESDAYS)));
-    const before = stored;
-    expect(await call('update_event', { uid: 'point', ...times })).toEqual({ isError: true, text: expect.stringContaining(problem) });
-    expect(stored).toBe(before);
-  });
-
   // The end is told even when it only follows the start; the one of whole days is the last of them, as the tools list it
   it.each<[string, string[], Record<string, string>, string, string]>([
     ['2026-12-29 10:00', TIMES, { title: 'Moved', ...NEW_START, location: 'Room 2' },
@@ -309,7 +223,7 @@ describe('one occurrence of a series', () => {
   ])('update_event tells what changes in the occurrence of %s, on the clock of the user', async (start, times, changes, asked, answered) => {
     const { changeOn } = await open(calendar(PARIS, vevent(...times, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Point', 'ATTENDEE;CN=Bob:mailto:bob@example.com')));
     const { text } = await changeOn(start, changes);
-    expect(prompts).toEqual([expect.stringContaining(`\nOccurrence: ${start}\nChanges: \n${asked}\nNotified: Bob (`)]);
+    expect(held.prompts).toEqual([expect.stringContaining(`\nOccurrence: ${start}\nChanges: \n${asked}\nNotified: Bob (`)]);
     expect(text).toContain(`Occurrence modified: Point on ${start}\nChanges: ${answered}\n`);
   });
 
@@ -340,7 +254,7 @@ describe('one occurrence of a series', () => {
   ])('delete_event reads the date of the occurrence: %s', async (instanceDate, day) => {
     const { deleteOn } = await open(calendar(PARIS, vevent(...TIMES, 'RRULE:FREQ=DAILY', 'SUMMARY:Point')));
     expect(await deleteOn(instanceDate)).toMatchObject({ isError: false });
-    expect(stored).toContain(`\r\nEXDATE;TZID=Europe/Paris:${day}T100000\r\n`);
+    expect(held.stored).toContain(`\r\nEXDATE;TZID=Europe/Paris:${day}T100000\r\n`);
   });
 
   it.each([
@@ -352,21 +266,21 @@ describe('one occurrence of a series', () => {
   ])('delete_event takes the time given, of a meeting held twice a day: %s', async (instanceDate, time) => {
     const { deleteOn } = await open(calendar(PARIS, vevent(...TIMES, 'RRULE:FREQ=DAILY;BYHOUR=10,15', 'SUMMARY:Point')));
     expect(await deleteOn(instanceDate)).toMatchObject({ isError: false });
-    expect(stored).toContain(`\r\nEXDATE;TZID=Europe/Paris:20261229T${time}\r\n`);
+    expect(held.stored).toContain(`\r\nEXDATE;TZID=Europe/Paris:20261229T${time}\r\n`);
   });
 
   it('delete_event takes the day of the user, not the one of UTC nor of its own process', async () => {
     const nightly = calendar(PARIS, vevent('DTSTART;TZID=Europe/Paris:20261201T003000', 'DTEND;TZID=Europe/Paris:20261201T010000', 'RRULE:FREQ=DAILY', 'SUMMARY:Point'));
     const { deleteOn } = await open(nightly);
     expect(await deleteOn('2026-12-28T23:30:00Z')).toMatchObject({ isError: false });
-    expect(stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T003000\r\n');
+    expect(held.stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T003000\r\n');
 
     // Sunday 27 December at 00:15 in Paris
     vi.setSystemTime(new Date('2026-12-26T23:15:00Z'));
     for (const today of ['today', "aujourd'hui"]) {
-      stored = nightly;
+      held.stored = nightly;
       expect(await deleteOn(today)).toMatchObject({ isError: false });
-      expect(stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261227T003000\r\n');
+      expect(held.stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261227T003000\r\n');
     }
   });
 
@@ -377,7 +291,7 @@ describe('one occurrence of a series', () => {
   ])('delete_event finds the whole day of a user far from UTC: %s', async (timeZone, start, exdate) => {
     const { deleteOn } = await open(calendar(vevent(start, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Point')), timeZone);
     expect(await deleteOn('2026-12-29')).toMatchObject({ isError: false });
-    expect(stored).toContain(`\r\n${exdate}\r\n`);
+    expect(held.stored).toContain(`\r\n${exdate}\r\n`);
   });
 
   // The clocks never change in Tokyo, but may do so where this process is: New York, Paris, Auckland
@@ -388,7 +302,7 @@ describe('one occurrence of a series', () => {
   ])('delete_event takes a time the clocks skip elsewhere: %s', async (instanceDate, slot) => {
     const { deleteOn } = await open(calendar(vevent('DTSTART:20261201T173000Z', 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SUMMARY:Point')), 'Asia/Tokyo');
     expect(await deleteOn(instanceDate)).toMatchObject({ isError: false });
-    expect(stored).toContain(`\r\nEXDATE:${slot}\r\n`);
+    expect(held.stored).toContain(`\r\nEXDATE:${slot}\r\n`);
   });
 
   // Whole days have no hour: neither the one given nor its time zone changes the day
@@ -396,7 +310,7 @@ describe('one occurrence of a series', () => {
     'delete_event reads the day of an occurrence on whole days: %s', async (instanceDate) => {
       const { deleteOn } = await open(calendar(vevent(...TWO_DAYS, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Point')), 'America/Los_Angeles');
       expect(await deleteOn(instanceDate)).toMatchObject({ isError: false });
-      expect(stored).toContain('\r\nEXDATE;VALUE=DATE:20261229\r\n');
+      expect(held.stored).toContain('\r\nEXDATE;VALUE=DATE:20261229\r\n');
     });
 
   it('delete_event removes an occurrence that its series gives twice', async () => {
@@ -428,10 +342,10 @@ describe('one occurrence of a series', () => {
       'Could not parse instanceDate: "whenever". Use natural language (e.g., "Friday", "next Tuesday") or ISO 8601 format.'],
   ])('delete_event refuses a date that names no occurrence, or several: %s', async (_case, instanceDate, events, text) => {
     const { deleteOn } = await open(calendar(PARIS, ...events));
-    const before = stored;
+    const before = held.stored;
     expect(await deleteOn(instanceDate)).toEqual({ isError: true, text });
-    expect(stored).toBe(before);
-    expect(prompts).toEqual([]);
+    expect(held.stored).toBe(before);
+    expect(held.prompts).toEqual([]);
   });
 
   it.each([
@@ -442,10 +356,10 @@ describe('one occurrence of a series', () => {
     const { deleteOn, agenda } = await open(calendar(PARIS, vevent(...TUESDAYS), moved));
     expect(await agenda()).toEqual(['Point moved: Wed, Dec 30, 2:00 PM - 3:00 PM (Europe/Paris)', 'Point: Tue, Jan 5, 10:00 AM - 11:00 AM (Europe/Paris)']);
     expect(await deleteOn('2026-12-30')).toEqual({ isError: false, text: 'Occurrence deleted: Point moved on 2026-12-30 14:00\n\nThe recurring series continues; only this occurrence was removed.' });
-    expect(prompts).toEqual([expect.stringContaining('\nOccurrence: 2026-12-30 14:00\n')]);
+    expect(held.prompts).toEqual([expect.stringContaining('\nOccurrence: 2026-12-30 14:00\n')]);
     expect(await agenda()).toEqual(['Point: Tue, Jan 5, 10:00 AM - 11:00 AM (Europe/Paris)']);
-    expect(stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
-    expect(stored).not.toContain('RECURRENCE-ID');
+    expect(held.stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
+    expect(held.stored).not.toContain('RECURRENCE-ID');
   });
 
   it.each([
@@ -459,7 +373,7 @@ describe('one occurrence of a series', () => {
     expect(before).toHaveLength(5);
     expect(await deleteOn('2026-12-31')).toMatchObject({ isError: false });
     expect(await agenda('2026-12-07 to 2027-01-06')).toEqual(before.filter((line) => !line.includes('Point moved')));
-    expect(stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261208T100000\r\n');
+    expect(held.stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261208T100000\r\n');
   });
 
   it.each([
@@ -468,7 +382,7 @@ describe('one occurrence of a series', () => {
   ])('delete_event makes a new version of the series, which its attendees and Twake Calendar compare (%s)', async (before, after) => {
     const { deleteOn } = await open(calendar(PARIS, vevent(...TUESDAYS, before, 'LAST-MODIFIED:20260101T000000Z')));
     await deleteOn('2026-12-29');
-    for (const line of [after, 'DTSTAMP:20261226T090000Z', 'LAST-MODIFIED:20261226T090000Z']) expect(stored).toContain(`\r\n${line}\r\n`);
+    for (const line of [after, 'DTSTAMP:20261226T090000Z', 'LAST-MODIFIED:20261226T090000Z']) expect(held.stored).toContain(`\r\n${line}\r\n`);
   });
 
   // 02:30 comes twice in Paris on 25 October 2026, and does not exist on 28 March 2027
@@ -481,7 +395,7 @@ describe('one occurrence of a series', () => {
     expect(others.length).toBeGreaterThan(2);
     expect(await deleteOn(day)).toMatchObject({ isError: false });
     expect(await agenda(when)).toEqual(others);
-    expect(stored).toContain(`\r\n${exdate}\r\n`);
+    expect(held.stored).toContain(`\r\n${exdate}\r\n`);
   });
 
   // For some hours around a change of the clocks, ical.js gives a time in UTC the wrong local time: in New York, from the evening before
@@ -514,7 +428,7 @@ describe('one occurrence of a series', () => {
     expect(occurrence).toContain('Changed: Tue, Dec 29, 2:00 PM');
     expect(await deleteOn('2026-12-29')).toMatchObject({ isError: false });
     expect(await agenda()).toEqual([next]);
-    expect(stored).toContain('\r\nEXDATE:20261229T100000\r\n');
+    expect(held.stored).toContain('\r\nEXDATE:20261229T100000\r\n');
   });
 
   it('delete_event removes an occurrence that version 5.2.0 excluded at a wrong time', async () => {
@@ -522,7 +436,7 @@ describe('one occurrence of a series', () => {
     expect(await agenda()).toHaveLength(2);
     expect(await deleteOn('2026-12-29')).toMatchObject({ isError: false });
     expect(await agenda()).toEqual(['Point: Tue, Jan 5, 10:00 AM - 11:00 AM (Europe/Paris)']);
-    expect(stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
+    expect(held.stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
   });
 
   it('an occurrence changed, moved then deleted leaves its series as the last deletion alone would', async () => {
@@ -534,7 +448,7 @@ describe('one occurrence of a series', () => {
     expect(await deleteOn('2026-12-30')).toMatchObject({ isError: false });
     expect(await agenda()).toEqual([next]);
     expect(exceptions()).toEqual([]);
-    expect(stored.match(/^EXDATE.*$/gm)).toEqual(['EXDATE;TZID=Europe/Paris:20261229T100000']);
+    expect(held.stored.match(/^EXDATE.*$/gm)).toEqual(['EXDATE;TZID=Europe/Paris:20261229T100000']);
   });
 
   // RFC 5545 lets one exception stand for an occurrence and all the later ones: changed or removed, it would change them too
@@ -542,13 +456,13 @@ describe('one occurrence of a series', () => {
     const onwards = vevent('RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Paris:20261229T100000', 'DTSTART;TZID=Europe/Paris:20261229T140000', 'DTEND;TZID=Europe/Paris:20261229T150000', 'SUMMARY:Point');
     const { changeOn, deleteOn, agenda } = await open(calendar(PARIS, vevent(...TUESDAYS), onwards));
     expect(await agenda()).toEqual(['Point: Tue, Dec 29, 2:00 PM - 3:00 PM (Europe/Paris)', 'Point: Tue, Jan 5, 2:00 PM - 3:00 PM (Europe/Paris)']);
-    const before = stored;
+    const before = held.stored;
     expect(await (tool === 'delete_event' ? deleteOn('2026-12-29') : changeOn('2026-12-29', { title: 'x' }))).toEqual({
       isError: true,
       text: '"Point" has a change that applies to an occurrence and all the later ones, which this tool cannot separate. Ask the user to do it in the Twake Calendar web app.',
     });
-    expect(stored).toBe(before);
-    expect(prompts).toEqual([]);
+    expect(held.stored).toBe(before);
+    expect(held.prompts).toEqual([]);
   });
 
   it('delete_event removes every exception of an occurrence changed twice', async () => {
@@ -556,7 +470,7 @@ describe('one occurrence of a series', () => {
     const { deleteOn, agenda } = await open(calendar(PARIS, vevent(...TUESDAYS), change('First'), change('Second')));
     expect(await deleteOn('2026-12-29')).toMatchObject({ isError: false });
     expect(await agenda()).toEqual(['Point: Tue, Jan 5, 10:00 AM - 11:00 AM (Europe/Paris)']);
-    expect(stored).not.toContain('RECURRENCE-ID');
+    expect(held.stored).not.toContain('RECURRENCE-ID');
   });
 
   // Versions 3.0 to 5.2.0 wrote the times of an occurrence changed alone in UTC, without the "Z": 9:00 for 10:00 in Paris
@@ -588,7 +502,7 @@ describe('one occurrence of a series', () => {
       expect(exceptions()[0]).toEqual(expect.arrayContaining([
         'RECURRENCE-ID;TZID=Europe/Paris:20261229T100000', 'DTSTART:20261229T090000Z', 'DTEND:20261229T100000Z', 'SUMMARY:Old', 'LOCATION:Room 2',
       ]));
-      expect(stored).toContain(other.join('\r\n'));
+      expect(held.stored).toContain(other.join('\r\n'));
     });
 
     it('delete_event removes it, and the one of the series it stands for', async () => {
@@ -596,14 +510,14 @@ describe('one occurrence of a series', () => {
       expect(await deleteOn('2026-12-29')).toMatchObject({ isError: false });
       expect(await agenda()).toEqual([NEXT]);
       expect(exceptions()).toEqual([]);
-      expect(stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
+      expect(held.stored).toContain('\r\nEXDATE;TZID=Europe/Paris:20261229T100000\r\n');
     });
 
     it('delete_event removes alone one that was left next to the occurrence of the series', async () => {
       const { deleteOn, agenda } = await open(calendar(PARIS, vevent(...TUESDAYS), atNoon('Old')));
       expect(await deleteOn('2026-12-29 12:00')).toMatchObject({ isError: false });
       expect(await agenda()).toEqual([POINT, NEXT]);
-      expect(stored).not.toContain('EXDATE');
+      expect(held.stored).not.toContain('EXDATE');
     });
 
     it('is the last one asked for, when it was left there twice', async () => {

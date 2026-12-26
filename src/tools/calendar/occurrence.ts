@@ -10,6 +10,7 @@ import * as chrono from 'chrono-node';
 import ICAL from 'ical.js';
 import type { Logger } from 'pino';
 import type { Approver } from '../../approval.js';
+import { hasRange } from '../../transformers/recurrence.js';
 import type { EventDTO } from '../../types/dtos.js';
 import { isFrench, readFrenchMoment } from './french-dates.js';
 import { endAfter, expandEvents, getStartOfDay, listedOnce } from './utils.js';
@@ -66,9 +67,7 @@ function readDate(expression: string, allDay: boolean, approver: Approver): stri
  * @returns The occurrence, or the problem to report
  */
 export function findOccurrence(series: EventDTO, instanceDate: string, approver: Approver, logger: Logger): Occurrence | string {
-  // RFC 5545 lets one exception stand for an occurrence and all the later ones (RANGE=THISANDFUTURE)
-  const vevents = new ICAL.Component(ICAL.parse(series._raw)).getAllSubcomponents('vevent');
-  if (vevents.some((vevent) => vevent.getFirstProperty('recurrence-id')?.getFirstParameter('range'))) {
+  if (hasRange(new ICAL.Component(ICAL.parse(series._raw)).getAllSubcomponents('vevent'))) {
     return `"${series.summary}" has a change that applies to an occurrence and all the later ones, which this tool cannot separate. Ask the user to do it in the Twake Calendar web app.`;
   }
 
@@ -106,7 +105,7 @@ export function findOccurrence(series: EventDTO, instanceDate: string, approver:
  * @returns The times to write, or the problem to report
  */
 export function newTimes(
-  { startDate, endDate, allDay }: EventDTO,
+  { startDate, endDate, allDay }: Pick<EventDTO, 'startDate' | 'endDate' | 'allDay'>,
   start: Date | undefined,
   end: Date | undefined,
   approver: Approver,

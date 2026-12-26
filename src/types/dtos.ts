@@ -157,7 +157,7 @@ export interface CreateEventInput {
   recurrence?: string;
   /** Target calendar display name or path - optional, for routing to correct calendar */
   calendar?: string;
-  /** Timezone for the event (e.g., "Europe/Paris") - dates will be stored in UTC */
+  /** Timezone a recurring event is stored in (e.g., "Europe/Paris"), the one of this process by default - the dates of any other event are stored in UTC */
   timezone?: string;
   /** Organizer (required when attendees are given) */
   organizer?: { email: string; name?: string };

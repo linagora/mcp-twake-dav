@@ -9,7 +9,7 @@
  * - SEQUENCE increment and DTSTAMP refresh on updates
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
 import ICAL from 'ical.js';
 import {
   buildICalString,
@@ -86,6 +86,19 @@ describe('buildICalString', () => {
     const rruleValue = rruleProp!.getFirstValue();
     expect(rruleValue.freq).toBe('WEEKLY');
     expect(rruleValue.parts.BYDAY).toEqual(['MO']);
+  });
+
+  it.each([
+    ['Asia/Tokyo', 'DTSTART;TZID=Asia/Tokyo:20250320T180000'],
+    ['Foo/Bar', 'DTSTART:20250320T090000Z'], // Node.js then knows no time zone
+    ['', 'DTSTART:20250320T090000Z'],
+  ])('writes a series in the time zone of this process when none is given: TZ=%s', (timeZone, start) => {
+    vi.stubEnv('TZ', timeZone);
+    onTestFinished(() => void vi.unstubAllEnvs());
+
+    const result = buildICalString({ title: 'Point', start: '2025-03-20T09:00:00Z', end: '2025-03-20T10:00:00Z', recurrence: 'FREQ=WEEKLY' });
+
+    expect(result.split('\r\n')).toContain(start);
   });
 
   it('handles all-day events with DATE values (not DATE-TIME)', () => {
