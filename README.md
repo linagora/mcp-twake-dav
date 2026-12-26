@@ -36,7 +36,7 @@ Used together, they let one assistant prepare a meeting from the invitation, the
 
 - **Your day at a glance**: "What's on my agenda today? Where is my 3 pm meeting?"
 - **Finding a slot**: "When am I free for one hour with Marie next week?" Busy periods come from the events themselves; all-day events (holidays, trade shows, days off) are listed apart instead of blocking whole days.
-- **Scheduling in natural language**: "Book a project review on Tuesday at 10 with Pierre and Marie" (dates like "next Monday" or "in two weeks" are understood).
+- **Scheduling in natural language**: "Book a project review on Tuesday at 10 with Pierre and Marie" (dates like "next Monday" or "in two weeks" are understood, and so are "lundi prochain" or "dans deux semaines").
 - **Reminders and invitations**: add or remove reminders, list pending invitations and answer them.
 - **Contacts**: find an email address or a phone number, create and update contact cards.
 - **Your calendars, not your colleagues'**: without a calendar name, the query tools read your main calendar, the one the server names as yours. `list_calendars` groups the calendars by access rights (yours, shared with write access, read-only) and the query tools take a group, so an assistant can read every calendar you own with `calendar: "mine"`, or by default with `DAV_DEFAULT_CALENDAR=mine` (see [Your calendars and the ones shared with you](#your-calendars-and-the-ones-shared-with-you)). With `DAV_CALENDARS=mine`, it reads nothing else (see [Only your calendars](#only-your-calendars)).
@@ -72,7 +72,7 @@ Used together, they let one assistant prepare a meeting from the invitation, the
 - **Visible failures**: a DAV read that fails or times out (30 seconds), including an error inside a 207, is reported to the assistant as an error, not as an empty result. Objects that could not be read are named next to the result. Cancelling a tool call cancels its requests. A read is retried only on 429, 503 and network errors, `Retry-After` honoured up to 10 seconds. A write is never retried: without an answer, the assistant is told its outcome is unknown.
 - **Five authentication methods**: Basic, Bearer, OpenPaaS ESNToken, **token command** (short-lived tokens refreshed before every call) and an external credentials file.
 - **Reverse proxy support**: `DAV_HREF_PREFIX` for servers published under a path prefix that their responses omit (Twake Calendar / OpenPaaS).
-- CTag-based caching, retries with backoff, natural-language dates ([chrono-node](https://github.com/wanasit/chrono)), HTTPS enforced.
+- CTag-based caching, retries with backoff, natural-language dates in English ([chrono-node](https://github.com/wanasit/chrono)) and in French, HTTPS enforced.
 
 ## Requirements
 

@@ -12,7 +12,6 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Logger } from 'pino';
 import type { CalendarService } from '../../caldav/calendar-service.js';
-import * as chrono from 'chrono-node';
 import {
   resolveCalendarEvents,
   expandEvents,
@@ -20,6 +19,7 @@ import {
   computeBusyPeriods,
   checkWindow,
   formatAllDaySpan,
+  parseMoment,
 } from './utils.js';
 import type { EventDTO } from '../../types/dtos.js';
 import { hasPartialRead } from '../../caldav/dav-fetch.js';
@@ -78,11 +78,6 @@ export function buildAvailabilityText(
   return lines.join('\n');
 }
 
-function parseWhen(value: string): Date | null {
-  const d = chrono.parseDate(value) ?? new Date(value);
-  return isNaN(d.getTime()) ? null : d;
-}
-
 /**
  * Register the check_availability tool
  *
@@ -122,14 +117,15 @@ export function registerCheckAvailabilityTool(
       try {
         logger.debug({ params }, 'check_availability called');
 
-        const startDate = parseWhen(params.start);
+        const now = new Date();
+        const startDate = parseMoment(params.start, now, 'from');
         if (!startDate) {
           return {
             content: [{ type: 'text' as const, text: `Could not parse start date: "${params.start}". Please use natural language (e.g., "tomorrow at 9am") or ISO 8601 format.` }],
             isError: true,
           };
         }
-        const endDate = parseWhen(params.end);
+        const endDate = parseMoment(params.end, now, 'to');
         if (!endDate) {
           return {
             content: [{ type: 'text' as const, text: `Could not parse end date: "${params.end}". Please use natural language (e.g., "Friday at 5pm") or ISO 8601 format.` }],

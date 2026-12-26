@@ -22,6 +22,7 @@ import type { EventDTO, FreeBusyPeriod } from '../../types/dtos.js';
 import { addReadWarning, hasPartialRead } from '../../caldav/dav-fetch.js';
 import { readEventDetails, transformCalendarObject, type EventDetails } from '../../transformers/event.js';
 import { expandRecurringEvent } from '../../transformers/recurrence.js';
+import { isFrench, readFrenchDays, readFrenchMoment } from './french-dates.js';
 
 /**
  * Get start of day (00:00:00.000) for a given date
@@ -83,7 +84,7 @@ function parsePeriod(expression: string, now: Date): { start: Date; end: Date } 
     [/^(this|current) week$|^(cette|la) semaine( en cours)?$/, 'week', 0],
     [/^next week$|^(la )?semaine prochaine$/, 'week', 1],
     [/^(last|previous) week$|^(la )?semaine (derniere|passee)$/, 'week', -1],
-    [/^(this|current) month$|^ce mois(-| )?ci$|^(le )?mois en cours$/, 'month', 0],
+    [/^(this|current) month$|^ce mois((-| )?ci)?$|^(le )?mois en cours$/, 'month', 0],
     [/^next month$|^(le )?mois prochain$/, 'month', 1],
     [/^(last|previous) month$|^(le )?mois (dernier|precedent)$/, 'month', -1],
     [/^(this )?weekend$|^ce (week-end|weekend)$/, 'weekend', 0],
@@ -118,6 +119,11 @@ export function parseNaturalDateRange(expression: string, now: Date = new Date()
   const period = parsePeriod(expression, now);
   if (period) return { start: period.start.toISOString(), end: period.end.toISOString() };
 
+  if (isFrench(expression)) {
+    const days = readFrenchDays(expression, now);
+    return days && { start: getStartOfDay(days.start).toISOString(), end: getEndOfDay(days.end).toISOString() };
+  }
+
   // Parse with chrono-node (forwardDate: true for future bias, explicit reference date)
   const results = chrono.parse(expression, now, { forwardDate: true });
 
@@ -148,6 +154,16 @@ export function parseNaturalDateRange(expression: string, now: Date = new Date()
     start: startDate.toISOString(),
     end: endDate.toISOString(),
   };
+}
+
+/**
+ * The date and time an expression gives, in French, in English or in ISO 8601, or null if it gives none.
+ * A French one may be a side of a period: "demain" is then the start or the end of the day, not its noon.
+ */
+export function parseMoment(expression: string, now: Date = new Date(), side?: 'from' | 'to'): Date | null {
+  if (isFrench(expression)) return readFrenchMoment(expression, now, side);
+  const date = chrono.parseDate(expression, now) ?? new Date(expression);
+  return isNaN(date.getTime()) ? null : date;
 }
 
 /**
