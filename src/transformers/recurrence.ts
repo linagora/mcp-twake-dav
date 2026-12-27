@@ -6,6 +6,7 @@
  */
 
 import ICAL from 'ical.js';
+import './rule-limit.js';
 
 /**
  * Options for recurring event expansion

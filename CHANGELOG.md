@@ -2,6 +2,12 @@
 
 All notable changes to mcp-twake-dav are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- An event whose rule gives no date, such as the first Monday of a daily rule (`FREQ=DAILY;BYDAY=1MO`), no longer blocks the server. Any read that met it, a received invitation included, went on without end: the tools now give the other events, and say that this one could not be expanded. The same goes for a rule that gives too many dates, such as one a second for years: the search stops after trying 200 000 dates, or 200 years after the start. A yearly rule without a date (`FREQ=YEARLY;BYMONTH=2;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=25`, the 25th working day of February) held the server for six seconds or more on each read, and its event was missing without a word.
+
 ## [5.2.2] - 2026-12-26
 
 ### Fixed
