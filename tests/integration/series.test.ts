@@ -9,6 +9,17 @@ import { calendar, NEW_YORK, PARIS, useAgenda, vevent } from '../helpers/agenda.
 // Saturday 26 December 2026 at 10:00 in Paris
 const held = useAgenda(new Date('2026-12-26T09:00:00Z'));
 
+/** The second Tuesday of January */
+const POINT = { title: 'Point', start: '2027-01-12T10:00:00+01:00', end: '2027-01-12T11:00:00+01:00' };
+
+/** An event refused with this reason, without asking the user */
+async function refuses(event: Record<string, unknown>, why: string): Promise<void> {
+  const { call } = await held.open('');
+  expect(await call('create_event', event)).toEqual({ isError: true, text: expect.stringContaining(why) });
+  expect(held.prompts).toEqual([]);
+  expect(held.stored).toBe('');
+}
+
 describe('create_event', () => {
   // The clocks go forward on 28 March 2027 in Paris
   it('keeps the time of a series when the clocks change', async () => {
@@ -51,6 +62,160 @@ describe('create_event', () => {
     const { call } = await held.open('');
     await call('create_event', { title: 'Congé', start: '2027-01-05', end: '2027-01-06', allDay: true, recurrence: 'FREQ=WEEKLY;UNTIL=20270119' });
     expect(held.vevents()[0]).toContain('RRULE:FREQ=WEEKLY;UNTIL=20270119');
+  });
+
+  it.each([
+    'FREQ=WEEKLY;UNTIL=20270119T225959Z',
+    'FREQ=WEEKLY;UNTIL=20270119T235959',
+    'FREQ=WEEKLY;BYHOUR=10',
+    'FREQ=HOURLY;COUNT=3',
+  ])('refuses a time in the rule of whole days: %s', (recurrence) =>
+    refuses({ title: 'Congé', start: '2027-01-05', end: '2027-01-06', allDay: true, recurrence }, 'whole days have no time'));
+
+  // A model writes a rule as it is in a file, with its name, or as it writes a date
+  it.each([
+    ['RRULE:FREQ=DAILY;COUNT=3', 'FREQ=DAILY;COUNT=3'],
+    ['FREQ=DAILY; COUNT=3', 'FREQ=DAILY;COUNT=3'],
+    ['rrule: freq=daily;count=3;', 'FREQ=DAILY;COUNT=3'],
+    ['FREQ=DAILY;UNTIL=2027-01-14', 'FREQ=DAILY;UNTIL=20270114'],
+    ['FREQ=DAILY;UNTIL=2027-01-14T23:59:59', 'FREQ=DAILY;UNTIL=20270114T235959'],
+    ['FREQ=DAILY;UNTIL=2027-01-14T09:00:00Z', 'FREQ=DAILY;UNTIL=20270114T090000Z'],
+    ['FREQ=DAILY;INTERVAL=1;COUNT=3;WKST=MO', 'FREQ=DAILY;INTERVAL=1;COUNT=3;WKST=MO'],
+    ['FREQ=DAILY;COUNT=03;BYHOUR=10;BYMINUTE=00', 'FREQ=DAILY;COUNT=3;BYHOUR=10;BYMINUTE=0'],
+  ])('understands the rule %s', async (recurrence, understood) => {
+    const { call, agenda } = await held.open('');
+    expect(await call('create_event', { ...POINT, recurrence }))
+      .toMatchObject({ isError: false, text: expect.stringContaining(`\nRecurrence: ${understood}\n`) });
+    expect(held.prompts).toEqual([expect.stringContaining(`\nRepeats: ${understood}\n`)]);
+    expect(await agenda('2027-01-01 to 2027-02-28')).toEqual(['Tue, Jan 12', 'Wed, Jan 13', 'Thu, Jan 14'].map((day) => `Point: ${day}, 10:00 AM - 11:00 AM (Europe/Paris)`));
+  });
+
+  // ical.js gives them in the order of the rule
+  it('puts the times of a rule in order', async () => {
+    const { call, agenda } = await held.open('');
+    await call('create_event', { title: 'Point', start: '2027-01-12T10:00:00+01:00', end: '2027-01-12T10:30:00+01:00', recurrence: 'FREQ=DAILY;COUNT=5;BYHOUR=14,10;BYMINUTE=30,0' });
+    expect(await agenda('2027-01-12 to 2027-01-20')).toEqual([
+      'Tue, Jan 12, 10:00 AM - 10:30 AM', 'Tue, Jan 12, 10:30 AM - 11:00 AM', 'Tue, Jan 12, 2:00 PM - 2:30 PM', 'Tue, Jan 12, 2:30 PM - 3:00 PM', 'Wed, Jan 13, 10:00 AM - 10:30 AM',
+    ].map((time) => `Point: ${time} (Europe/Paris)`));
+  });
+
+  it.each([
+    'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH',
+    'FREQ=MONTHLY;BYDAY=2TU',
+    'FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2',
+    'FREQ=MONTHLY;BYMONTHDAY=12,-1',
+    'FREQ=MONTHLY;BYDAY=TU;BYMONTHDAY=12,13',
+    'FREQ=YEARLY;BYMONTH=1,7;BYMONTHDAY=12,31',
+    'FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=12,-1',
+    'FREQ=YEARLY;BYMONTH=1,10,11;BYDAY=2TU',
+    'FREQ=YEARLY;BYMONTH=1;BYDAY=TU;BYSETPOS=2',
+    'FREQ=HOURLY;INTERVAL=2;BYDAY=TU',
+  ])('writes the rule %s as it is', async (recurrence) => {
+    const { call } = await held.open('');
+    await call('create_event', { ...POINT, recurrence });
+    expect(held.vevents()[0]).toContain(`RRULE:${recurrence}`);
+  });
+
+  it('repeats an event on the last day of February', async () => {
+    const { call, agenda } = await held.open('');
+    await call('create_event', { title: 'Bilan', start: '2027-02-28T10:00:00+01:00', end: '2027-02-28T11:00:00+01:00', recurrence: 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1' });
+    expect(await agenda('2028-02-01 to 2028-03-15')).toEqual(['Bilan: Tue, Feb 29, 10:00 AM - 11:00 AM (Europe/Paris)']);
+  });
+
+  it('creates an event that does not repeat when the rule is empty', async () => {
+    const { call, agenda } = await held.open('');
+    expect(await call('create_event', { ...POINT, recurrence: ' ' }))
+      .toEqual({ isError: false, text: expect.not.stringContaining('Recurrence') });
+    expect(held.prompts).toEqual([expect.not.stringContaining('Repeats')]);
+    expect(await agenda('2027-01-01 to 2027-02-28')).toEqual(['Point: Tue, Jan 12, 10:00 AM - 11:00 AM (Europe/Paris)']);
+  });
+
+  // ical.js leaves out or changes what it does not know in a rule: the event would be on other dates, or on none
+  it.each([
+    ['every day', '"EVERYDAY"'],
+    ['FREQ=EVERYDAY', '"FREQ=EVERYDAY"'],
+    ['FREQ=DAILY;TIMES=3', '"TIMES=3"'],
+    ['FREQ=DAILY;COUNT=0', '"COUNT=0"'],
+    ['FREQ=DAILY;COUNT=-2', '"COUNT=-2"'],
+    ['FREQ=DAILY;COUNT=2.5', '"COUNT=2.5"'],
+    ['FREQ=DAILY;UNTIL=20270230', '"UNTIL=20270230"'],
+    ['FREQ=DAILY;UNTIL=16/01/2027', '"UNTIL=16/01/2027"'],
+    ['FREQ=DAILY;UNTIL=2027-01-16T23:59:59+01:00', '"UNTIL=20270116T235959+0100"'],
+    ['FREQ=WEEKLY;BYDAY=TUESDAY', '"BYDAY=TUESDAY"'],
+    ['COUNT=3', 'no FREQ'],
+    ['FREQ=WEEKLY;BYDAY=TU;BYDAY=TH', 'BYDAY twice'],
+    ['FREQ=DAILY;COUNT=3;UNTIL=20270116', 'COUNT and UNTIL'],
+    // Every Tuesday for ical.js, and the second one
+    ['FREQ=YEARLY;BYWEEKNO=2;BYDAY=TU', 'BYWEEKNO'],
+    ['FREQ=WEEKLY;BYDAY=2TU', 'FREQ=MONTHLY or FREQ=YEARLY'],
+    ['FREQ=YEARLY;BYDAY=12TU', 'one digit'],
+    // On the first of the month too
+    ['FREQ=MONTHLY;BYDAY=2TU;BYMONTHDAY=12', 'without BYMONTHDAY'],
+    // Once a year instead of every month, in February too, and once less than COUNT when it does not start in the first month
+    ['FREQ=YEARLY;BYMONTHDAY=12', 'every month'],
+    ['FREQ=MONTHLY;INTERVAL=2;BYMONTH=1,2,3;BYMONTHDAY=12', 'every month'],
+    ['FREQ=MONTHLY;BYMONTH=1,4,7,10;COUNT=4', 'every month'],
+    // At 10:00 alone, on the first of the month at 10:30 too, at 11:00 too, and once less than COUNT
+    ['FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=12;BYHOUR=10,17', 'several times a day'],
+    ['FREQ=MONTHLY;BYDAY=TU;BYMINUTE=0,30', 'several times a day'],
+    ['FREQ=HOURLY;INTERVAL=2;BYHOUR=10,11,12', 'several times a day'],
+    ['FREQ=HOURLY;BYHOUR=8,9,10;COUNT=4', 'several times a day'],
+    // On the 12th alone, on 29 January the second year, on the 12th alone the first one, never on that day, and only from 2028
+    ['FREQ=DAILY;BYMONTHDAY=12,-1', 'negative BYMONTHDAY'],
+    ['FREQ=YEARLY;BYMONTH=1,2;BYMONTHDAY=12,-1', 'negative BYMONTHDAY'],
+    ['FREQ=YEARLY;BYMONTH=1;BYDAY=TU;BYMONTHDAY=12,-6', 'negative BYMONTHDAY'],
+    ['FREQ=MONTHLY;INTERVAL=3;BYDAY=TU;BYMONTHDAY=-20', 'negative BYMONTHDAY'],
+    ['FREQ=YEARLY;INTERVAL=2;BYMONTH=1;BYMONTHDAY=12,-1', 'negative BYMONTHDAY'],
+    // On each of the days, whatever their position
+    ['FREQ=WEEKLY;BYDAY=TU,TH;BYSETPOS=1', 'BYSETPOS needs'],
+    ['FREQ=MONTHLY;BYMONTHDAY=12,13;BYSETPOS=1', 'BYSETPOS needs'],
+    ['FREQ=MONTHLY;BYDAY=TU;BYMONTHDAY=12,13;BYSETPOS=1', 'no BYMONTHDAY'],
+    ['FREQ=YEARLY;BYMONTH=1,2;BYDAY=TU;BYSETPOS=2', 'BYSETPOS needs'],
+    // Before the start, on 12 January 2027
+    ['FREQ=DAILY;UNTIL=20270111', 'ends before the event starts, on 2027-01-12T10:00:00. Please use a later UNTIL.'],
+  ])('refuses the rule %s, without asking the user', (recurrence, why) => refuses({ ...POINT, recurrence }, why));
+
+  // Calendars do not agree on the first occurrence then: the start, which was approved, or the first date of the rule
+  it.each([
+    ['2027-01-12T10:00:00+01:00', 'FREQ=WEEKLY;BYDAY=MO', '2027-01-18T10:00:00'],
+    ['2027-01-12T10:00:00+01:00', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;COUNT=1', '2027-01-18T10:00:00'],
+    ['2027-01-16T10:00:00+01:00', 'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR', '2027-01-18T10:00:00'],
+    ['2027-01-12T10:00:00+01:00', 'FREQ=DAILY;INTERVAL=7;BYDAY=MO;BYHOUR=9', '2027-01-18T09:00:00'], // every 7 days from a Tuesday is never a Monday
+    ['2027-01-05T10:00:00+01:00', 'FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2', '2027-01-12T10:00:00'], // the first Tuesday
+    ['2027-01-12T10:00:00+01:00', 'FREQ=MONTHLY;BYMONTHDAY=-1', '2027-01-31T10:00:00'],
+    ['2027-02-01T10:00:00+01:00', 'FREQ=MONTHLY;INTERVAL=24;BYDAY=5MO', '2027-03-29T10:00:00'], // no February of an odd year has a fifth Monday
+    ['2027-03-01T10:00:00+01:00', 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29', '2028-02-29T10:00:00'],
+  ])('refuses a series that starts on %s when it is not a date of %s, and gives the next one: %s', (start, recurrence, next) =>
+    refuses({ ...POINT, start, end: new Date(Date.parse(start) + 3_600_000).toISOString(), recurrence }, `${start.slice(0, 19)} is not a date of ${recurrence}. The next one is ${next}.`));
+
+  it.each([
+    ['FREQ=WEEKLY;BYDAY=MO;UNTIL=20270117', '2027-01-12T10:00:00 is not a date of FREQ=WEEKLY;BYDAY=MO;UNTIL=20270117, and no date was found after it.'],
+    ['FREQ=MONTHLY;INTERVAL=100;BYDAY=TU;BYSETPOS=6', '2027-01-12T10:00:00 is not a date of FREQ=MONTHLY;INTERVAL=100;BYDAY=TU;BYSETPOS=6, and no date was found after it.'],
+    ['FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30', 'Please use another rule'],
+  ])('refuses a series that has no date: %s', (recurrence, why) => refuses({ ...POINT, recurrence }, why));
+
+  // ical.js would take 31 June for 1 July, and 29 February for 1 March when the year is not a leap one
+  it.each([
+    ['2027-03-31T10:00:00+02:00', 'FREQ=YEARLY;BYMONTH=3,6,9,12', 'no 31 in month 6. For the last day of a month, please use BYMONTHDAY=-1, with FREQ=YEARLY and one BYMONTH, or with FREQ=MONTHLY, and INTERVAL=3 for quarters.'],
+    ['2027-03-31T10:00:00+02:00', 'FREQ=YEARLY;BYMONTH=3,6;BYMONTHDAY=1,31', 'no 31 in month 6'],
+    ['2028-02-29T10:00:00+01:00', 'FREQ=YEARLY', 'no 29 in month 2, except in leap years. For the last day of a month, please use BYMONTHDAY=-1'],
+    ['2028-02-29T10:00:00+01:00', 'FREQ=YEARLY;BYMONTH=2', 'no 29 in month 2, except in leap years'],
+    ['2027-02-15T10:00:00+01:00', 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=15,29', 'no 29 in month 2, except in leap years'],
+    ['2027-01-29T10:00:00+01:00', 'FREQ=YEARLY;BYMONTH=1,2', 'no 29 in month 2, except in leap years'],
+  ])('refuses a series that starts on %s, with %s: there is %s', (start, recurrence, why) =>
+    refuses({ ...POINT, start, end: new Date(Date.parse(start) + 3_600_000).toISOString(), recurrence }, why));
+
+  it('repeats an event on the 60th day of the year', async () => {
+    const { call, agenda } = await held.open('');
+    await call('create_event', { title: 'Point', start: '2028-02-29T10:00:00+01:00', end: '2028-02-29T11:00:00+01:00', recurrence: 'FREQ=YEARLY;BYYEARDAY=60' });
+    expect(await agenda('2029-02-15 to 2029-03-15')).toEqual(['Point: Thu, Mar 1, 10:00 AM - 11:00 AM (Europe/Paris)']);
+  });
+
+  it('repeats an event on 29 February in leap years alone', async () => {
+    const { call, agenda } = await held.open('');
+    await call('create_event', { title: 'Point', start: '2028-02-29T10:00:00+01:00', end: '2028-02-29T11:00:00+01:00', recurrence: 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29' });
+    expect(await agenda('2029-02-01 to 2029-03-31')).toEqual([]);
+    expect(await agenda('2032-02-01 to 2032-03-31')).toEqual(['Point: Sun, Feb 29, 10:00 AM - 11:00 AM (Europe/Paris)']);
   });
 
   it.each(['UTC', 'Etc/UTC', 'GMT'])('leaves a series in UTC when it is the time zone of the user: %s', async (timeZone) => {

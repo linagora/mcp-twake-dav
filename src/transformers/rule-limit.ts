@@ -50,5 +50,5 @@ function isTooFar({ rule, dtstart, last, occurrence_number }: ICAL.RecurIterator
 }
 
 function giveUp(rule: ICAL.Recur): never {
-  throw new Error(`No date was found for the rule "${rule}", or too many of them. Ask the user to change it in the Twake Calendar web app.`);
+  throw new Error(`No date was found for the rule "${rule}", or too many of them. Please use another rule: for an existing event, ask the user to change it in the Twake Calendar web app.`);
 }

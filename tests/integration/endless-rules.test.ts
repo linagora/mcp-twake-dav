@@ -54,7 +54,7 @@ describe('get_events_in_range', () => {
 
 describe('the tools that change a series', () => {
   it.each([
-    ['update_event', { start: '2027-01-13T10:00:00+01:00' }, 'Ask the user to change it in the Twake Calendar web app.'],
+    ['update_event', { start: '2027-01-13T10:00:00+01:00' }, 'ask the user to change it in the Twake Calendar web app.'],
     ['update_event', { start: '2027-01-13T10:00:00+01:00', instanceDate: '2027-01-12' }, 'No occurrence of "Point"'],
     ['delete_event', { instanceDate: '2027-01-12' }, 'No occurrence of "Point"'],
   ])('answer when its rule gives no date: %s %o', async (tool, args, answer) => {
