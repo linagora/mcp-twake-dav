@@ -487,11 +487,17 @@ export function expandEvents(
         // Expand recurring event with time range boundaries. Occurrences that started before
         // the range but are still running inside it count too (multi-day all-day markers,
         // a meeting already started at the range start).
-        const expanded = expandRecurringEvent(vevent, {
+        const { occurrences: expanded, ruleError } = expandRecurringEvent(vevent, {
           maxOccurrences: MAX_OCCURRENCES_PER_SERIES + 1,
           maxDate: endDate,
           startDate: new Date(startDate.getTime() - duration),
         });
+        if (ruleError) {
+          logger.error({ err: ruleError, uid: eventDTO.uid }, 'Failed to follow the rule of a series');
+          if (eventDTO.startDate < endDate) {
+            addReadWarning(`The rule of the series "${eventDTO.summary}" (${eventDTO.uid}) could not be followed: the occurrences it gives after the start are not listed. Please ask the user to change it in the Twake Calendar web app.`);
+          }
+        }
         const occurrences = expanded.slice(0, MAX_OCCURRENCES_PER_SERIES);
         if (expanded.length > MAX_OCCURRENCES_PER_SERIES && !options.earliestOnly) {
           addReadWarning(`The series ${eventDTO.uid} has more than ${MAX_OCCURRENCES_PER_SERIES} occurrences in this range, and the later ones are not listed.`);
