@@ -8,16 +8,21 @@
 import ICAL from 'ical.js';
 import type { Logger } from 'pino';
 
+/** The time zones that files name without defining them, with the data of Node.js, or undefined if it has none */
+const nodeTimezones = new Map<string, ICAL.Timezone | undefined>();
+
 /**
  * Register all VTIMEZONE components from an iCalendar component
  *
  * Extracts VTIMEZONE subcomponents and registers them with ICAL.TimezoneService
- * so that event date/time parsing uses correct timezone data.
+ * so that event date/time parsing uses correct timezone data. Does the same for
+ * the time zones that its events name and that it does not define.
  *
  * @param comp - Parsed iCalendar component (from ICAL.Component)
  * @param logger - Pino logger for debug output
  */
 export function registerTimezones(comp: ICAL.Component, logger: Logger): void {
+  registerUndefinedTimezones(comp);
   const vtimezones = comp.getAllSubcomponents('vtimezone');
 
   if (vtimezones.length === 0) {
@@ -36,6 +41,29 @@ export function registerTimezones(comp: ICAL.Component, logger: Logger): void {
   }
 
   logger.debug({ count: vtimezones.length }, 'Registered VTIMEZONE components');
+}
+
+/** ical.js reads the times of a time zone that it does not know on the clock of this process: Node.js knows most names */
+function registerUndefinedTimezones(comp: ICAL.Component): void {
+  const defined = comp.getAllSubcomponents('vtimezone').map((vtz) => vtz.getFirstPropertyValue('tzid'));
+  const properties = comp.getAllSubcomponents('vevent').flatMap((vevent) => vevent.getAllProperties());
+  for (const tzid of new Set(properties.map((property) => property.getFirstParameter('tzid')))) {
+    // ical.js knows UTC by its name
+    if (!tzid || defined.includes(tzid) || ICAL.TimezoneService.get(tzid) === ICAL.Timezone.utcTimezone) continue;
+    if (!nodeTimezones.has(tzid)) nodeTimezones.set(tzid, nodeTimezone(tzid));
+    const timezone = nodeTimezones.get(tzid);
+    if (timezone) ICAL.TimezoneService.register(timezone);
+  }
+}
+
+/** A time zone with the data of Node.js, for the years of any event */
+function nodeTimezone(tzid: string): ICAL.Timezone | undefined {
+  try {
+    return new ICAL.Timezone(buildVtimezone(tzid, 1970, new Date().getUTCFullYear() - 1970 + YEARS));
+  } catch {
+    // not an IANA name: "Romance Standard Time"
+    return undefined;
+  }
 }
 
 /**
@@ -57,7 +85,7 @@ export function seriesTimezone(calendar: ICAL.Component, name: string | undefine
   // before the events, where clients write it
   const others = [...calendar.getAllSubcomponents()];
   calendar.removeAllSubcomponents();
-  const vtimezone = calendar.addSubcomponent(buildVtimezone(tzid, since));
+  const vtimezone = calendar.addSubcomponent(buildVtimezone(tzid, since.getUTCFullYear() - 1));
   for (const other of others) calendar.addSubcomponent(other);
   return new ICAL.Timezone(vtimezone);
 }
@@ -99,9 +127,9 @@ interface ClockChange {
 
 /**
  * The VTIMEZONE of an IANA time zone, which RFC 5545 wants for each TZID of a file. ical.js brings none: this one is
- * made from the time zone data of Node.js, for the years around a date.
+ * made from the time zone data of Node.js, for some years.
  */
-function buildVtimezone(tzid: string, around: Date): ICAL.Component {
+function buildVtimezone(tzid: string, firstYear: number, years = YEARS): ICAL.Component {
   const vtimezone = new ICAL.Component('vtimezone');
   vtimezone.addPropertyWithValue('tzid', tzid);
   const observe = (from: string, to: string, start: ICAL.Time): ICAL.Component => {
@@ -112,9 +140,9 @@ function buildVtimezone(tzid: string, around: Date): ICAL.Component {
     return vtimezone.addSubcomponent(observance);
   };
 
-  const { offset, changes } = clockChanges(tzid, around);
+  const { offset, changes } = clockChanges(tzid, firstYear, years);
   const yearly = groupBy(changes, ({ at, from, to }) => [at.getUTCMonth(), at.getUTCDay(), +at % DAY_MS, from, to].join());
-  const rules = yearly.flatMap((same) => yearlyRule(same) ?? []);
+  const rules = yearly.flatMap((same) => yearlyRule(same, years) ?? []);
   if (changes.length > 0 && rules.length === yearly.length) {
     // from 1970 on, as clients write them
     yearly.forEach(([{ at, from, to }], i) =>
@@ -133,22 +161,21 @@ function buildVtimezone(tzid: string, around: Date): ICAL.Component {
 }
 
 /** The rule that gives changes of the same month, day of the week and time, once a year: "the last Sunday of March" */
-function yearlyRule(changes: ClockChange[]): ICAL.Recur | undefined {
+function yearlyRule(changes: ClockChange[], years: number): ICAL.Recur | undefined {
   const { at } = changes[0];
   const isLast = changes.every((change) => new Date(+change.at + 7 * DAY_MS).getUTCMonth() !== at.getUTCMonth());
   const ranks = new Set(changes.map((change) => (isLast ? -1 : Math.ceil(change.at.getUTCDate() / 7))));
-  if (changes.length !== YEARS || ranks.size > 1) return undefined;
+  if (changes.length !== years || ranks.size > 1) return undefined;
   return new ICAL.Recur({ freq: 'YEARLY', bymonth: [at.getUTCMonth() + 1], byday: [`${[...ranks][0]}${WEEKDAYS[at.getUTCDay()]}`] });
 }
 
-/** The changes of the clocks of a time zone from the year before a date, and their offset at the start of that year */
-function clockChanges(timeZone: string, around: Date): { offset: string; changes: ClockChange[] } {
+/** The changes of the clocks of a time zone during some years, and their offset at the start of the first one */
+function clockChanges(timeZone: string, firstYear: number, years: number): { offset: string; changes: ClockChange[] } {
   const shown = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'longOffset' });
   const offsetAt = (minute: number): string => shown.format(minute * MINUTE_MS).split('GMT')[1] || '+00:00';
 
   const changes: ClockChange[] = [];
-  const year = around.getUTCFullYear() - 1;
-  const [first, last] = [year, year + YEARS].map((start) => Date.UTC(start, 0) / MINUTE_MS);
+  const [first, last] = [firstYear, firstYear + years].map((year) => Date.UTC(year, 0) / MINUTE_MS);
   for (let week = first; week < last; week += WEEK_MINUTES) {
     let before = week;
     let after = week + WEEK_MINUTES;
