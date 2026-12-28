@@ -99,9 +99,14 @@ describe('DAV writes', () => {
   });
 
   it('create_event after a timeout says the outcome is unknown', async () => {
-    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(50));
-    dav.handler = (req) => (req.method === 'PUT' ? undefined : null);
+    // which passes once the server has the request, however slow this machine is
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    dav.handler = (req) => {
+      if (req.method !== 'PUT') return null;
+      limit.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      return undefined;
+    };
     const { isError, text } = await call('create_event', newEvent);
     expect(isError).toBe(true);
     expect(text).toContain('may or may not have been applied');

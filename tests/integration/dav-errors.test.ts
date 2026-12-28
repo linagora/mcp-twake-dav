@@ -291,9 +291,14 @@ describe('DAV failures reach the model', () => {
   });
 
   it('times out on a silent server', async () => {
-    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(50));
-    dav.handler = (req) => (req.method === 'REPORT' ? undefined : null);
+    // the time limit passes once the server has the request, however slow this machine is
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    dav.handler = (req) => {
+      if (req.method !== 'REPORT') return null;
+      limit.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      return undefined;
+    };
     const result = await client.callTool({ name: 'get_todays_schedule', arguments: {} });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('did not answer');
