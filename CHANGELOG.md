@@ -2,6 +2,13 @@
 
 All notable changes to mcp-twake-dav are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [5.2.4] - 2026-12-28
+
+### Fixed
+
+- An event whose file names a time zone without defining it is given at its time. It was read on the clock of the machine: 16:00 in `Asia/Bangkok` was 16:00 on a machine in Paris, where it is 10:00, and `check_availability` called that time free. Such a time zone now comes from the time zone data of Node.js, for events, series and their exceptions, and invitations. A file that defines its time zones is read as before, and so is a name that Node.js does not know, such as the Windows name "Romance Standard Time".
+- The server connects to a calendar server that answers under another address than the one asked, as tsdav reports of cPanel: the connection failed with "cannot find homeUrl" (tsdav 2.5.3).
+
 ## [5.2.3] - 2026-12-28
 
 ### Fixed
