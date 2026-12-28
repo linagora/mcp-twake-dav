@@ -74,18 +74,26 @@ describe('dates in French, in the calendar tools', () => {
     expect(text).not.toContain('UID: tuesdays');
   });
 
-  it.each<[string, (start: string, end: string) => Record<string, unknown>]>([
+  describe.each<[string, (start: string, end: string) => Record<string, unknown>]>([
     ['check_availability', (start, end) => ({ start, end })],
     ['list_invitations', (start, end) => ({ timeRange: { start, end } })],
-  ])('%s asks for the times given, or for whole days', async (name, args) => {
-    expect(await call(name, args('demain à 14h30', 'lundi à 18h'))).toMatchObject({ isError: false });
-    expect(sent('REPORT')).toContain(`start="${december(26, 14, 30)}" end="${december(28, 18)}"`);
-    expect(await call(name, args('demain', 'lundi'))).toMatchObject({ isError: false });
-    expect(sent('REPORT')).toContain(`start="${december(26, 0)}" end="${december(29, 0)}"`);
+  ])('%s', (name, period) => {
+    it.each([
+      ['demain à 14h30', 'lundi à 18h', december(26, 14, 30), december(28, 18)],
+      // whole days
+      ['demain', 'lundi', december(26, 0), december(29, 0)],
+      // it is Friday, 20:00, and the end comes after the start: from 1 to 4 January
+      ['vendredi à 9h', 'lundi à 18h', december(32, 9), december(35, 18)],
+      ['vendredi soir', 'vendredi à 19h', december(25, 17), december(25, 19)],
+    ])('asks for the times from %s to %s', async (start, end, from, to) => {
+      expect(await call(name, period(start, end))).toMatchObject({ isError: false });
+      expect(sent('REPORT')).toContain(`start="${from}" end="${to}"`);
+    });
   });
 
   it.each<[string, Record<string, unknown>, string[]]>([
     ['create_event', { title: 'x', start: 'demain à 14h30', end: 'demain à 17h' }, [`DTSTART:${december(26, 14, 30)}`, `DTEND:${december(26, 17)}`]],
+    ['create_event', { title: 'x', start: 'vendredi à 9h', end: 'lundi à 18h' }, [`DTSTART:${december(32, 9)}`, `DTEND:${december(35, 18)}`]],
     ['update_event', { uid: 'saturday', start: 'lundi à 9h', end: 'lundi à 10h' }, [`DTSTART:${december(28, 9)}`, `DTEND:${december(28, 10)}`]],
     ['update_event', { uid: 'tuesdays', instanceDate: 'mardi à 10h', title: 'x' }, [`RECURRENCE-ID:${december(29, 10)}`]],
     ['delete_event', { uid: 'tuesdays', instanceDate: 'mardi à 10h' }, [`EXDATE:${december(29, 10)}`]],

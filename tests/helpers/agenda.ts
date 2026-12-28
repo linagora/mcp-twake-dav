@@ -42,6 +42,8 @@ export function useAgenda(now: Date) {
     stored: '',
     /** What the user was asked to approve */
     prompts: [] as string[],
+    /** The last search the server received */
+    search: '',
 
     /** The lines of each VEVENT the calendar holds: the series, then the occurrences changed alone */
     vevents: () =>
@@ -82,7 +84,9 @@ export function useAgenda(now: Date) {
         held.stored = req.body;
         return { status: 204 };
       }
-      return req.method === 'REPORT' ? calendarObjects([{ href: '/calendars/u1/Perso/point.ics', ical: held.stored }]) : null;
+      if (req.method !== 'REPORT') return null;
+      held.search = req.body;
+      return calendarObjects([{ href: '/calendars/u1/Perso/point.ics', ical: held.stored }]);
     };
     clients = await createDualClients({ ...config, DAV_URL: dav.url }, logger);
   });
@@ -95,6 +99,7 @@ export function useAgenda(now: Date) {
   beforeEach(() => {
     vi.setSystemTime(now);
     held.prompts = [];
+    held.search = '';
   });
 
   return held;

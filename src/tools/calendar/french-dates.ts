@@ -6,6 +6,8 @@
  * a refusal, after which the caller asks again.
  */
 
+import { firstEndDay, type PeriodStart } from './period-end.js';
+
 const NEAR_DAYS = new Map([['avant-hier', -2], ['hier', -1], ["aujourd'hui", 0], ['demain', 1], ['apres-demain', 2]]);
 const WEEKDAYS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
 const MONTHS = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
@@ -137,15 +139,18 @@ interface Moment {
   to: Date;
 }
 
-function readMoment(text: string, now: Date): Moment | null {
+/** @param earliest - The earliest a weekday can be: now, or the first day on which a period can end */
+function readMoment(text: string, now: Date, earliest = now): Moment | null {
   const time = (at: Date): Moment => ({ at, from: at, to: at });
   if (text === 'maintenant') return time(new Date(now));
   const away = TIME_AWAY.exec(text);
   if (away) return time(new Date(now.getTime() + toNumber(away[1]) * (away[2].startsWith('h') ? 3_600_000 : 60_000)));
 
   const [, dayText, part, hours, minutes] = DAY_AND_TIME.exec(text)!;
+  const [, weekday, which] = NAMED_DAY.exec(dayText) ?? [];
+  const isBareWeekday = weekday && !which;
   // "ce soir", "à 14h": today
-  const day = (part || hours) && /^(?:cet?|cette)?$/.test(dayText) ? noon(now) : readDay(dayText, now);
+  const day = (part || hours) && /^(?:cet?|cette)?$/.test(dayText) ? noon(now) : readDay(dayText, now, isBareWeekday ? { from: noon(earliest) } : {});
   if (!day) return null;
 
   const [usual, from, to] = PARTS_OF_DAY.get(part) ?? WHOLE_DAY;
@@ -159,13 +164,16 @@ function readMoment(text: string, now: Date): Moment | null {
   };
   const moment = on(day);
   // "vendredi à 10h", said on a Friday afternoon, is next week's
-  const [, weekday, which] = NAMED_DAY.exec(dayText) ?? [];
-  return moment && weekday && !which && moment.to < now ? on(noon(day, 7)) : moment;
+  return moment && isBareWeekday && moment.to < earliest ? on(noon(day, 7)) : moment;
 }
 
-/** The date and time an expression gives, or null; as a side of a period, a day without a time counts whole */
-export function readFrenchMoment(expression: string, now: Date, side: keyof Moment = 'at'): Date | null {
-  return readMoment(uniform(expression), now)?.[side] ?? null;
+/**
+ * The date and time an expression gives, or null; as a side of a period, a day without a time counts whole
+ *
+ * @param start - The start of the period that it ends, from which to look for a weekday
+ */
+export function readFrenchMoment(expression: string, now: Date, side: keyof Moment = 'at', start?: PeriodStart): Date | null {
+  return readMoment(uniform(expression), now, start && firstEndDay(start, now))?.[side] ?? null;
 }
 
 /** The first and last days an expression covers, or null */

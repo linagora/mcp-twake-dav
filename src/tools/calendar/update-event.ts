@@ -140,7 +140,7 @@ export function registerUpdateEventTool(
           }
           occurrence = found;
         }
-        const { allDay } = occurrence?.event ?? event;
+        const { allDay, startDate: currentStart, endDate: currentEnd } = occurrence?.event ?? event;
 
         // Parse date updates if provided
         let newStartDate: Date | undefined;
@@ -162,7 +162,11 @@ export function registerUpdateEventTool(
         }
 
         if (params.end !== undefined) {
-          newEndDate = readEventDate(params.end, 'end', allDay, approver) ?? undefined;
+          // "Friday" is looked for from the start of the event, or from today while it goes on
+          const now = new Date();
+          const goesOn = currentStart < now && now < currentEnd;
+          const start = newStartDate ? { date: newStartDate, expression: params.start } : { date: currentStart, goesOn };
+          newEndDate = readEventDate(params.end, 'end', allDay, approver, start) ?? undefined;
           if (!newEndDate) {
             return {
               content: [

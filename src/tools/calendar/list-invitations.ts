@@ -8,9 +8,12 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Logger } from 'pino';
+import { approverFor } from '../../approval.js';
 import type { CalendarService } from '../../caldav/calendar-service.js';
 import { readEnglish } from './english-dates.js';
 import { isFrench, readFrenchMoment } from './french-dates.js';
+import type { PeriodStart } from './period-end.js';
+import { endProblem } from './user-dates.js';
 
 /**
  * Register the list_invitations tool
@@ -55,20 +58,21 @@ export function registerListInvitationsTool(
         if (params.timeRange) {
           // not parseMoment(): it reads "week 3" as 1 March 2001, and no invitation would be pending then
           const now = new Date();
-          const read = (text: string, side: 'from' | 'to') =>
-            isFrench(text) ? readFrenchMoment(text, now, side) : readEnglish(text, now)[0]?.start.date();
+          const read = (text: string, side: 'from' | 'to', start?: PeriodStart) =>
+            isFrench(text) ? readFrenchMoment(text, now, side, start) : readEnglish(text, now, start)[0]?.start.date();
           const startDate = read(params.timeRange.start, 'from');
-          const endDate = read(params.timeRange.end, 'to');
+          const endDate = startDate && read(params.timeRange.end, 'to', { date: startDate, expression: params.timeRange.start });
 
-          if (startDate && endDate) {
-            timeRange = {
-              start: startDate.toISOString(),
-              end: endDate.toISOString(),
-            };
-            logger.debug({ timeRange }, 'Parsed time range filter');
-          } else {
+          if (!startDate || !endDate) {
             throw new Error(`Could not read the range "${params.timeRange.start}" to "${params.timeRange.end}": use ISO dates.`);
           }
+          const problem = endProblem(startDate, endDate, false, approverFor(server));
+          if (problem) throw new Error(problem);
+          timeRange = {
+            start: startDate.toISOString(),
+            end: endDate.toISOString(),
+          };
+          logger.debug({ timeRange }, 'Parsed time range filter');
         }
 
         // Query pending invitations

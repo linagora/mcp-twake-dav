@@ -125,7 +125,7 @@ export function registerCheckAvailabilityTool(
             isError: true,
           };
         }
-        const endDate = parseMoment(params.end, now, 'to');
+        const endDate = parseMoment(params.end, now, 'to', { date: startDate, expression: params.start });
         if (!endDate) {
           return {
             content: [{ type: 'text' as const, text: `Could not parse end date: "${params.end}". Please use natural language (e.g., "Friday at 5pm") or ISO 8601 format.` }],
