@@ -168,7 +168,7 @@ export function propertyLike(model: ICAL.Property, name: 'exdate' | 'recurrence-
     return property;
   }
   property.setValue(local);
-  // from the property, not from the zone: ical.js reads a TZID the file does not define as a floating time
+  // from the property, not from the zone: ical.js reads a TZID that nothing defines as a floating time
   const tzid = model.getFirstParameter('tzid');
   if (tzid) property.setParameter('tzid', tzid);
   return property;
@@ -213,7 +213,7 @@ function lacksUtc(exception: ICAL.Component, master: ICAL.Component): boolean {
   });
 }
 
-/** Whether ical.js knows the time zone of a time: not that of a date, nor one its file does not define */
+/** Whether ical.js knows the time zone of a time: not that of a date, nor one that neither its file nor Node.js defines */
 function hasZone(time: ICAL.Time): boolean {
   return time.zone !== ICAL.Timezone.localTimezone;
 }
