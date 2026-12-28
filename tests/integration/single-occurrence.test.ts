@@ -262,6 +262,7 @@ describe('one occurrence of a series', () => {
     ['2026-12-29T14:00:00Z', '150000'],
     ['Tue, Dec 29, 3:00 PM - 4:00 PM (Europe/Paris)', '150000'],
     ['Tuesday at 10am', '100000'],
+    ['Tuesday at 15h', '150000'],
     ['mardi à 15h', '150000'],
   ])('delete_event takes the time given, of a meeting held twice a day: %s', async (instanceDate, time) => {
     const { deleteOn } = await open(calendar(PARIS, vevent(...TIMES, 'RRULE:FREQ=DAILY;BYHOUR=10,15', 'SUMMARY:Point')));

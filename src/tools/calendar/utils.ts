@@ -21,8 +21,9 @@ import type { EventDTO, FreeBusyPeriod } from '../../types/dtos.js';
 import { addReadWarning, hasPartialRead } from '../../caldav/dav-fetch.js';
 import { readEventDetails, transformCalendarObject, type EventDetails } from '../../transformers/event.js';
 import { expandRecurringEvent, restoreUtc, slotOf } from '../../transformers/recurrence.js';
-import { readEnglish } from './english-dates.js';
+import { readEnglish, readEnglishDays } from './english-dates.js';
 import { isFrench, readFrenchDays, readFrenchMoment } from './french-dates.js';
+import type { PeriodStart } from './period-end.js';
 import { inclusiveEnd } from './whole-days.js';
 
 /**
@@ -120,52 +121,24 @@ export function parseNaturalDateRange(expression: string, now: Date = new Date()
   const period = parsePeriod(expression, now);
   if (period) return { start: period.start.toISOString(), end: period.end.toISOString() };
 
-  if (isFrench(expression)) {
-    const days = readFrenchDays(expression, now);
-    return days && { start: getStartOfDay(days.start).toISOString(), end: getEndOfDay(days.end).toISOString() };
-  }
-
-  // Parse with chrono-node (forwardDate: true for future bias, explicit reference date)
-  const results = readEnglish(expression, now, { forwardDate: true });
-
-  // Return null if chrono couldn't parse the expression
-  if (results.length === 0) {
-    return null;
-  }
-
-  // Get first parse result
-  const result = results[0];
-
-  // Determine start and end dates
-  let startDate: Date;
-  let endDate: Date;
-
-  if (result.end) {
-    // Range expression (e.g., "January 15 to January 20")
-    startDate = getStartOfDay(result.start.date());
-    endDate = getEndOfDay(result.end.date());
-  } else {
-    // Single date expression (e.g., "tomorrow") - expand to full day
-    startDate = getStartOfDay(result.start.date());
-    endDate = getEndOfDay(result.start.date());
-  }
-
-  // Return as TimeRange with ISO 8601 strings
-  return {
-    start: startDate.toISOString(),
-    end: endDate.toISOString(),
-  };
+  const days = isFrench(expression) ? readFrenchDays(expression, now) : readEnglishDays(expression, now);
+  if (!days) return null;
+  const [start, end] = [getStartOfDay(days.start), getEndOfDay(days.end)];
+  // chrono-node gives "28 to 2 January" the month of its last day for both
+  if (end < start) throw new Error(`The period "${expression}" ends before it starts. Write it as YYYY-MM-DD to YYYY-MM-DD.`);
+  return { start: start.toISOString(), end: end.toISOString() };
 }
 
 /**
  * The date and time an expression gives, in French, in English or in ISO 8601, or null if it gives none.
  * A French one may be a side of a period: "demain" is then the start or the end of the day, not its noon.
  *
+ * @param start - The start of the period that it ends, from which to look for a weekday
  * @throws When its day and its month may be the other way round: see readEnglish()
  */
-export function parseMoment(expression: string, now: Date = new Date(), side?: 'from' | 'to'): Date | null {
-  if (isFrench(expression)) return readFrenchMoment(expression, now, side);
-  const date = readEnglish(expression, now)[0]?.start.date() ?? new Date(expression);
+export function parseMoment(expression: string, now: Date = new Date(), side?: 'from' | 'to', start?: PeriodStart): Date | null {
+  if (isFrench(expression)) return readFrenchMoment(expression, now, side, start);
+  const date = readEnglish(expression, now, start)[0]?.start.date() ?? new Date(expression);
   return isNaN(date.getTime()) ? null : date;
 }
 

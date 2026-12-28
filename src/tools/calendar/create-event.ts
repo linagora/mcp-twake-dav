@@ -90,7 +90,7 @@ export function registerCreateEventTool(
           };
         }
 
-        let endDate = readEventDate(params.end, 'end', allDay, approver);
+        let endDate = readEventDate(params.end, 'end', allDay, approver, { date: startDate, expression: params.start });
         if (!endDate) {
           // If end date is invalid, default to 1 hour after start, or to one day
           endDate = allDay ? nextDay(startDate) : new Date(startDate.getTime() + 60 * 60 * 1000);
