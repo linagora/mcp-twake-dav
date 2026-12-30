@@ -118,34 +118,36 @@ function checkReadBody(method: string, url: string, status: number, contentType:
   if (method === 'REPORT') checkMultiStatus(url, status, text);
 }
 
-export const guardedFetch: typeof fetch = async (input, init) => {
+let replaceToken: ((refused: string) => Promise<string>) | undefined;
+
+/** With DAV_TOKEN_COMMAND: what gives a token in place of a refused one, the same when there is no other. */
+export function replaceTokenWith(replace: (refused: string) => Promise<string>): void {
+  replaceToken = replace;
+}
+
+/** The request to send in place of one answered 401, with another token. Nothing when there is no other. */
+async function withOtherToken(init: RequestInit | undefined): Promise<RequestInit | undefined> {
+  const headers = new Headers(init?.headers);
+  const refused = headers.get('authorization')?.replace(/^Bearer /, '');
+  if (!replaceToken || !refused) return undefined;
+  const token = await replaceToken(refused).catch((err: Error) => {
+    // Worded for tsdav, as the 401 of DavHttpError: the command says why, and what to do.
+    throw new Error(`Invalid credentials: ${err.message}`, { cause: err });
+  });
+  if (token === refused) return undefined;
+  headers.set('authorization', `Bearer ${token}`);
+  return { ...init, headers };
+}
+
+/** One request, with the body of a read. */
+async function send(input: Parameters<typeof fetch>[0], init: RequestInit | undefined, method: string): Promise<{ response: Response; text?: string }> {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signals = [timeout, toolCall.getStore()?.signal, init?.signal].filter((s): s is AbortSignal => !!s);
-  const url = input instanceof Request ? input.url : String(input);
-  const method = init?.method?.toUpperCase() ?? 'GET';
   const isRead = method === 'REPORT' || method === 'PROPFIND';
   const isWrite = method === 'PUT' || method === 'DELETE';
-  const requestBody = typeof init?.body === 'string' ? init.body : '';
   try {
     const response = await fetch(input, { ...init, signal: AbortSignal.any(signals) });
-    if (!isRead) return response;
-
-    const text = await response.text();
-    // tsdav asks this of each calendar, and nothing here reads the answer: a
-    // calendar with reduced rights must not stop the others from working.
-    const isReportSet = method === 'PROPFIND' && requestBody.includes('supported-report-set');
-    if (response.status >= 400 && !isReportSet) {
-      throw new DavHttpError(response.status, response.headers.get('retry-after'));
-    }
-    if (response.ok && !isReportSet) {
-      checkReadBody(method, url, response.status, response.headers.get('content-type') ?? '', text);
-    }
-    const headers = new Headers(response.headers);
-    headers.delete('content-length');
-    headers.delete('content-encoding');
-    // A Response refuses a body on some statuses, even an empty one.
-    const body = method === 'REPORT' && response.ok ? withoutFailedObjects(text) : text;
-    return new Response(body || null, { status: response.status, statusText: response.statusText, headers });
+    return isRead ? { response, text: await response.text() } : { response };
   } catch (err) {
     if (isWrite && (err as Error).name !== 'AbortError') throw new DavWriteUnknownError(err);
     if (timeout.aborted) throw isWrite ? new DavWriteUnknownError(err) : new DavTimeoutError(REQUEST_TIMEOUT_MS);
@@ -153,4 +155,31 @@ export const guardedFetch: typeof fetch = async (input, init) => {
     if (err instanceof TypeError && /^(fetch failed|terminated)$/.test(err.message)) throw new DavNetworkError(err);
     throw err;
   }
+}
+
+export const guardedFetch: typeof fetch = async (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  const method = init?.method?.toUpperCase() ?? 'GET';
+  const requestBody = typeof init?.body === 'string' ? init.body : '';
+  let { response, text } = await send(input, init, method);
+  // Refused, so nothing was written: a write can be sent again too.
+  const again = response.status === 401 ? await withOtherToken(init) : undefined;
+  if (again) ({ response, text } = await send(input, again, method));
+  if (text === undefined) return response;
+
+  // tsdav asks this of each calendar, and nothing here reads the answer: a
+  // calendar with reduced rights must not stop the others from working.
+  const isReportSet = method === 'PROPFIND' && requestBody.includes('supported-report-set');
+  if (response.status >= 400 && !isReportSet) {
+    throw new DavHttpError(response.status, response.headers.get('retry-after'));
+  }
+  if (response.ok && !isReportSet) {
+    checkReadBody(method, url, response.status, response.headers.get('content-type') ?? '', text);
+  }
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  // A Response refuses a body on some statuses, even an empty one.
+  const body = method === 'REPORT' && response.ok ? withoutFailedObjects(text) : text;
+  return new Response(body || null, { status: response.status, statusText: response.statusText, headers });
 };

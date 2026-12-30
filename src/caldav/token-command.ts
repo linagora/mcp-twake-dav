@@ -32,9 +32,10 @@ export class CommandTokenProvider {
     return this.pending;
   }
 
-  /** Forget the cached token (e.g. after a 401). */
-  invalidate(): void {
-    this.cached = null;
+  /** The token to use in place of one the server refused (401). The command runs once for all the requests refused with it. */
+  async replace(refused: string): Promise<string> {
+    if (this.cached?.token === refused) this.cached = null;
+    return this.getToken();
   }
 
   private run(): Promise<string> {

@@ -2,6 +2,12 @@
 
 All notable changes to mcp-twake-dav are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- With `DAV_TOKEN_COMMAND`, a token that the DAV server refuses before its end is replaced: the command runs again, once for all the requests refused with it, and each of them is sent once more. Every call failed with HTTP 401 until the end of the token, up to an hour with mcp-twake-ai, even when the command had another one. When it has none, its message is given, such as the one that says to sign in again.
+
 ## [5.2.4] - 2026-12-28
 
 ### Fixed

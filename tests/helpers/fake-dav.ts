@@ -19,7 +19,7 @@ export interface DavRequest {
   headers: http.IncomingHttpHeaders;
 }
 
-export type DavHandler = (req: DavRequest, res: http.ServerResponse) => DavReply | null | void;
+export type DavHandler = (req: DavRequest, res: http.ServerResponse) => DavReply | null | void | Promise<DavReply>;
 /** How the fake server shares its calendars (RFC 3744 properties) */
 export interface FakeDavOptions {
   /** Calendars the account owns but may only read */
@@ -137,11 +137,11 @@ export async function startFakeDav(calendars = ['Perso'], options: FakeDavOption
   const server = http.createServer((incoming, res) => {
     let body = '';
     incoming.on('data', (chunk) => { body += chunk; });
-    incoming.on('end', () => {
+    incoming.on('end', async () => {
       const req: DavRequest = { method: incoming.method ?? '', url: incoming.url ?? '', body, headers: incoming.headers };
       fake.requests.push(req);
       const isDiscovery = req.method === 'PROPFIND' || req.url.startsWith('/.well-known');
-      const reply = fake.handler(req, res) ?? (isDiscovery ? discovery(req, calendars, options) : undefined);
+      const reply = (await fake.handler(req, res)) ?? (isDiscovery ? discovery(req, calendars, options) : undefined);
       // A handler that wrote nothing and returned undefined keeps the socket open on purpose.
       if (!reply) return;
       res.writeHead(reply.status, reply.headers);

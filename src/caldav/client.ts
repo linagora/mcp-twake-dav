@@ -16,6 +16,7 @@ import type { Config } from '../config/schema.js';
 import type { Logger } from '../config/logger.js';
 import { discoverCalendars, discoverAddressBooks } from './discovery.js';
 import { CommandTokenProvider } from './token-command.js';
+import { replaceTokenWith } from './dav-fetch.js';
 import { davFetch, installHrefPrefix } from './href-prefix.js';
 import { keepPartialReads } from './object-reads.js';
 
@@ -31,7 +32,14 @@ let commandAuth: { provider: CommandTokenProvider; headers: Record<string, strin
 
 export function getCommandAuth(config: Config) {
   if (!commandAuth) {
-    commandAuth = { provider: new CommandTokenProvider(config.DAV_TOKEN_COMMAND!), headers: {} };
+    const auth = { provider: new CommandTokenProvider(config.DAV_TOKEN_COMMAND!), headers: {} as Record<string, string> };
+    replaceTokenWith(async (refused) => {
+      const token = await auth.provider.replace(refused);
+      // for the next requests of the same call
+      auth.headers.authorization = 'Bearer ' + token;
+      return token;
+    });
+    commandAuth = auth;
   }
   return commandAuth;
 }
