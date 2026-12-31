@@ -36,9 +36,10 @@ export function registerCreateEventTool(
   server.tool(
     'create_event',
     'Create a new calendar event. Supports natural language dates (e.g., \'tomorrow at 2pm\', \'next Monday\'). ' +
-    'IMPORTANT: if the user did not say who should attend, ASK who to invite before calling this tool (no answer or "nobody" means no attendees). ' +
+    'IMPORTANT: invite only the people the request names, as each of them receives an invitation email sent by the calendar server on behalf of the organizer. ' +
+    'When it names nobody, create the event without attendees: do not ask who to invite. ' +
     'Resolve names to email addresses with search_contacts and never guess an address. ' +
-    'Attendees receive an invitation email sent by the calendar server on behalf of the organizer, so summarize the event (title, start, end, location, attendees with emails) and ask the user to confirm before creating.',
+    'Do not ask the user to confirm: they are shown the exact event (title, time, location, attendees) and approve it before it is created.',
     {
       title: z.string().describe('Event title/summary'),
       start: z.string().describe('Start date/time. Supports natural language (e.g., "tomorrow at 2pm", "next Monday at 10am") or ISO 8601 format.'),
