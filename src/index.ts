@@ -16,6 +16,7 @@ import { VERSION } from './version.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadConfig } from './config/schema.js';
 import { createLogger } from './config/logger.js';
+import { setUserClock } from './config/user-clock.js';
 import { createDualClients, validateDualConnection } from './caldav/client.js';
 import { CalendarService } from './caldav/calendar-service.js';
 import { AddressBookService } from './caldav/addressbook-service.js';
@@ -34,6 +35,7 @@ async function main() {
     // Step 1: Load and validate configuration
     const config = loadConfig();
     davUrl = config.DAV_URL;
+    setUserClock(config.USER_TIMEZONE);
 
     // Step 2: Initialize logger (uses config.LOG_LEVEL)
     const logger = createLogger(config.LOG_LEVEL);

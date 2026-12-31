@@ -7,6 +7,7 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 ### Fixed
 
 - With `DAV_TOKEN_COMMAND`, a token that the DAV server refuses before its end is replaced: the command runs again, once for all the requests refused with it, and each of them is sent once more. Every call failed with HTTP 401 until the end of the token, up to an hour with mcp-twake-ai, even when the command had another one. When it has none, its message is given, such as the one that says to sign in again.
+- A time without an offset is read in `USER_TIMEZONE`, as the README says. It was read on the clock of the machine: for a user in Paris with a server in UTC, "2027-01-12T14:00" was 15:00. `create_event` and `update_event` wrote that time, after an approval that showed it, `check_availability` looked at the hour after the one asked, and the days of `get_todays_schedule`, `get_events_in_range` and `search_events` started and ended an hour late. An event whose file gives no time zone, or one that Node.js does not know, was shown an hour late too. Nothing changes when the machine is in the time zone of the user, or without `USER_TIMEZONE`.
 
 ## [5.2.4] - 2026-12-28
 
