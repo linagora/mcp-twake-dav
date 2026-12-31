@@ -421,4 +421,13 @@ describe('MCP Tool Registration', () => {
       expect(tool!.description).toContain('IMPORTANT');
     }
   });
+
+  it('should not have create_event wait for an answer: an agent may run while nobody is there to give it', async () => {
+    const response = await client.listTools();
+    const { description } = response.tools.find((t) => t.name === 'create_event')!;
+
+    expect(description).toContain('When it names nobody, create the event without attendees: do not ask who to invite.');
+    expect(description).toContain('Do not ask the user to confirm');
+    expect(description).not.toMatch(/ASK who|ask the user to confirm before/);
+  });
 });

@@ -4,6 +4,10 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+
+- `create_event` no longer has the assistant ask who to invite, nor ask you to confirm: it invites only the people you name, and you still approve the exact event before it is created. An agent that runs while you are away stopped at the question, with nothing to approve.
+
 ## [5.2.5] - 2026-12-31
 
 ### Fixed
