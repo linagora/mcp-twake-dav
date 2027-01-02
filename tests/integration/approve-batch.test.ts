@@ -27,9 +27,10 @@ const contact = {
   url: 'https://dav.example.com/ab/c-1.vcf', etag: '"2"', _raw: buildVCardString({ name: 'Bob DURAND', email: 'bob.durand@example.com', phone: '+33 1 23 45 67 89', organization: 'Example' }),
 };
 
-function setup(opts: { answers?: ('accept' | 'decline')[]; elicitation?: boolean; approval?: 'elicit' | 'client' } = {}) {
+function setup(opts: { answers?: ('accept' | 'decline')[]; elicitation?: boolean; approval?: 'elicit' | 'client'; client?: string } = {}) {
   const writes: string[] = [];
   const prompts: string[] = [];
+  const fields: [title: string, line?: string][][] = [];
   const calendarService = {
     listCalendars: async () => [],
     findEventByUid: async () => event,
@@ -57,12 +58,14 @@ function setup(opts: { answers?: ('accept' | 'decline')[]; elicitation?: boolean
     DAV_APPROVAL_TIMEOUT_MS: 2000,
     USER_LANGUAGE: 'fr',
   });
-  const client = new Client({ name: 't', version: '0' }, { capabilities: opts.elicitation === false ? {} : { elicitation: { form: {} } } });
+  const client = new Client({ name: opts.client ?? 't', version: '0' }, { capabilities: opts.elicitation === false ? {} : { elicitation: { form: {} } } });
   if (opts.elicitation !== false) {
     client.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const { properties } = (req.params as { requestedSchema: { properties: Record<string, { title: string; description?: string }> } }).requestedSchema;
       prompts.push(req.params.message);
+      fields.push(Object.values(properties).map(({ title, description }) => [title, description?.replaceAll('\u00a0', ' ')]));
       const action = opts.answers?.shift() ?? 'decline';
-      return action === 'accept' ? { action, content: {} } : { action };
+      return action === 'accept' ? { action, content: Object.fromEntries(Object.keys(properties).map((name) => [name, true])) } : { action };
     });
   }
   const ready = (async () => {
@@ -79,7 +82,7 @@ function setup(opts: { answers?: ('accept' | 'decline')[]; elicitation?: boolean
     const r = await call('approve_batch', { actions });
     return { ...r, batchId: /"batchId":"([0-9a-f]{32})"/.exec(r.text)?.[1] };
   };
-  return { call, batchOf, writes, prompts };
+  return { call, batchOf, writes, prompts, fields, client };
 }
 
 const WRITES: [string, Record<string, unknown>, string][] = [
@@ -104,13 +107,21 @@ describe('approve_batch', () => {
       { tool: 'create_event', arguments: second },
     ]);
     expect(b.batchId, b.text).toBeDefined();
-    expect(t.prompts).toHaveLength(1);
-    expect(t.prompts[0]).toContain('2 actions');
-    expect(t.prompts[0]).toContain('[1/2] Twake Calendar : Créer un événement');
-    expect(t.prompts[0]).toContain('Titre : Point budget 2');
-    // one question for the list: no reference and no "do it now" footer per action
-    expect(t.prompts[0]).not.toContain('Réf. batch');
-    expect(t.prompts[0]).not.toContain('Acceptez pour le faire maintenant');
+    // what they share is said once, and there is no reference, nor "do it now", for each
+    expect(t.prompts).toEqual([
+      [
+        "Approuver ces 2 actions en une fois ? Chacune ne s'exécute que telle quelle, une fois, dans les 15 minutes.",
+        '',
+        'Twake Calendar : Créer un événement',
+        'En tant que : Alice MARTIN (votre compte)',
+        'Agenda : Perso',
+        'Quand : 2026-11-05 14:00 → 15:00 (Europe/Paris)',
+        'Invités : Bob DURAND <bob.durand@example.com> (invitation envoyée en votre nom)',
+        '',
+        '[1/2] Titre : Point budget',
+        '[2/2] Titre : Point budget 2',
+      ].join('\n'),
+    ]);
     expect(t.writes).toEqual([]);
     expect((await t.call('create_event', { ...WRITES[0][1], batchId: b.batchId })).isError).toBe(false);
     expect((await t.call('create_event', { ...second, batchId: b.batchId })).isError).toBe(false);
@@ -124,15 +135,45 @@ describe('approve_batch', () => {
     const r = await t.call('create_event', { ...WRITES[0][1], title: 'Autre chose', batchId: b.batchId });
     expect(t.prompts).toHaveLength(2);
     expect(t.prompts[1]).toContain('Titre : Autre chose');
-    expect(r.text).toContain('lot non utilisé');
+    expect(r.text).toContain('batch not used');
     expect(t.writes).toEqual(['createEvent']);
+  });
+
+  it('shows Claude Code each action under the name of its event or contact, on lines it shows whole', async () => {
+    const t = setup({ answers: ['accept', 'accept'], client: 'claude-code' });
+    const day = (title: string, date: string) => ({ tool: 'create_event', arguments: { title, start: `${date}T14:00:00+01:00`, end: `${date}T15:00:00+01:00` } });
+    await t.batchOf([day('Point budget', '2026-11-05'), day('Comité de suivi du projet Atlas', '2026-11-06')]);
+    await t.batchOf([WRITES[5], WRITES[2], WRITES[7], WRITES[6]].map(([tool, args]) => ({ tool, arguments: args })));
+    const shared = ['En tant que : Alice MARTIN (votre compte)', "Chacune ne s'exécute que telle quelle, une fois, dans les 15 minutes."];
+    expect(t.prompts.map((prompt) => prompt.replaceAll('\u00a0', ' ').split('\n'))).toEqual([
+      ['Twake Calendar : Créer un événement (2 fois)', shared[0], 'Agenda : Perso', shared[1]],
+      ['Approuver ces 4 actions en une fois ?', ...shared],
+    ]);
+    expect(t.fields).toEqual([
+      [
+        ['1. Point budget', 'Quand : 2026-11-05 14:00 → 15:00 (Europe/Paris)'],
+        ['2. Comité de suivi du pr...', 'Titre : Comité de suivi du projet Atlas'],
+        ['2. 2/2', '│ Quand : 2026-11-06 14:00 → 15:00 (Europe/Paris)'],
+      ],
+      [
+        ['1. Comité', 'Répondre à une invitation │ 2026-11-05 14:00 → 15:00 (Europe/Paris)'],
+        ['1. 2/3', '│ Organisateur : Bob DURAND <bob.durand@example.com>'],
+        ['1. 3/3', "│ Réponse : accepter (l'organisateur reçoit votre réponse)"],
+        ['2. Point budget', 'Supprimer un événement (définitif) │ 2026-11-05 14:00 → 15:00'],
+        ['2. 2/3', '(Europe/Paris) │ Prévenus : Bob DURAND (le serveur peut leur envoyer une'],
+        ['2. 3/3', 'annulation)'],
+        ['3. Bob DURAND', 'Modifier un contact │ bob.durand@example.com'],
+        ['3. 2/2', '│ Changements : phone: +33 1 23 45 67 89 → +33 6 00 00 00 00'],
+        ['4. Chloé PETIT', 'Créer un contact │ E-mail : chloe.petit@example.com'],
+      ],
+    ]);
   });
 
   it('writes nothing while preparing the batch', async () => {
     const t = setup({ answers: ['decline'] });
     const b = await t.batchOf(WRITES.map(([tool, args]) => ({ tool, arguments: args })));
     expect(b.batchId).toBeUndefined();
-    expect(b.text).toContain('Lot non approuvé');
+    expect(b.text).toContain('Batch not approved');
     expect(t.prompts).toHaveLength(1);
     expect(t.prompts[0]).toContain(`${WRITES.length} actions`);
     expect(t.writes).toEqual([]);
@@ -145,7 +186,7 @@ describe('approve_batch', () => {
       { tool: 'get_events_in_range', arguments: { start: '2026-11-05', end: '2026-11-06' } },
     ]);
     expect(b.isError).toBe(true);
-    expect(b.text).toContain('action 2.');
+    expect(b.text).toContain('action 2 (get_events_in_range) does not write');
     expect(t.prompts).toEqual([]);
   });
 
@@ -156,15 +197,19 @@ describe('approve_batch', () => {
     expect(t.writes).toEqual([]);
     const r = await t.call(tool, { ...args, batchId: b.batchId });
     expect(r.isError, r.text).toBe(false);
-    expect(r.text).not.toContain('lot non utilisé');
+    expect(r.text).not.toContain('batch not used');
     expect(t.prompts).toHaveLength(1);
     expect(t.writes).toEqual([write]);
   });
 
-  it('creates no batch with DAV_APPROVAL=client', async () => {
+  it('creates no batch with DAV_APPROVAL=client, and tells the agent of it only when there is one', async () => {
     const t = setup({ approval: 'client' });
     const b = await t.batchOf([{ tool: 'create_event', arguments: WRITES[0][1] }]);
     expect(b.batchId).toBeUndefined();
     expect(b.text).toContain('client');
+    expect(t.client.getInstructions()).toBeUndefined();
+    const asks = setup();
+    await asks.call('list_calendars', {});
+    expect(asks.client.getInstructions()).toContain('approve_batch');
   });
 });

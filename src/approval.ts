@@ -7,7 +7,8 @@
 import { randomBytes } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { BATCH_REF, batchHook } from './batch/index.js';
+import { asking, BATCH_REF, batchHook, cutsRequests, inFields, plainQuestion, saysYes, written } from './batch/index.js';
+import type { Action as Shown, Answer, Detail, Question } from './batch/index.js';
 import { seen, seenText } from './seen.js';
 import { inclusiveEnd } from './tools/calendar/whole-days.js';
 
@@ -34,7 +35,7 @@ const LABELS = {
     description: 'Description', recurrence: 'Repeats', attendees: 'Invited', notified: 'Notified', reminder: 'Reminder', answer: 'Answer',
     organizer: 'Organizer', contact: 'Contact', name: 'Name', email: 'Email', phone: 'Phone', organization: 'Organization', changes: 'Changes',
     new_description: 'New description', occurrence: 'Occurrence', all_day: 'all day', account: 'your account', ref: 'Ref.', footer: 'Accept to do it now, refuse to cancel.',
-    invitation_sent: 'they receive an invitation sent in your name', update_sent: 'the server may send them the change',
+    invitation_sent: 'invitation sent in your name', update_sent: 'the server may send them the change',
     cancel_sent: 'the server may send them a cancellation', reply_sent: 'the organizer receives your answer',
     accepted: 'accept', declined: 'decline', tentative: 'maybe', all: 'all', empty: '(empty)',
   },
@@ -43,7 +44,7 @@ const LABELS = {
     description: 'Description', recurrence: 'Récurrence', attendees: 'Invités', notified: 'Prévenus', reminder: 'Rappel', answer: 'Réponse',
     organizer: 'Organisateur', contact: 'Contact', name: 'Nom', email: 'E-mail', phone: 'Téléphone', organization: 'Organisation', changes: 'Changements',
     new_description: 'Nouvelle description', occurrence: 'Occurrence', all_day: 'journée entière', account: 'votre compte', ref: 'Réf.', footer: 'Acceptez pour le faire maintenant, refusez pour annuler.',
-    invitation_sent: 'ils reçoivent une invitation envoyée en votre nom', update_sent: 'le serveur peut leur envoyer la modification',
+    invitation_sent: 'invitation envoyée en votre nom', update_sent: 'le serveur peut leur envoyer la modification',
     cancel_sent: 'le serveur peut leur envoyer une annulation', reply_sent: "l'organisateur reçoit votre réponse",
     accepted: 'accepter', declined: 'refuser', tentative: 'peut-être', all: 'tous', empty: '(vide)',
   },
@@ -68,6 +69,9 @@ export type Label = keyof (typeof LABELS)['en'];
 /** The details with lines of their own. Any other value has one: a title or a name may come from anyone, who would add lines to the request. */
 const TEXTS: readonly Label[] = ['description', 'new_description'];
 
+/** What names an action in a list: the event or the contact it touches, or the one it creates. */
+const ABOUT: readonly Label[] = ['event', 'contact', 'title', 'name'];
+
 export interface ApprovalRequest {
   action: Action;
   /** A label key, then its value, or several, one a line; undefined or empty values are left out. */
@@ -85,21 +89,25 @@ export interface ApprovalOptions {
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
-export function approvalMessage(req: ApprovalRequest, opts: Pick<ApprovalOptions, 'language' | 'as'>, ref: string): string {
-  const L = LABELS[opts.language];
-  const sep = opts.language === 'fr' ? ' : ' : ': ';
-  const lines = [`Twake Calendar${sep}${ACTIONS[req.action][opts.language]}`];
-  if (opts.as) lines.push(`${L.as}${sep}${opts.as} (${L.account})`);
+/** The request in the user's words. */
+function asShown(req: ApprovalRequest, { language, as }: Pick<ApprovalOptions, 'language' | 'as'>): Shown {
+  const L = LABELS[language];
+  const details: Detail[] = as ? [[L.as, `${as} (${L.account})`]] : [];
   for (const [label, given] of req.details) {
     const value = [given]
       .flat()
-      .map((one = '') => (TEXTS.includes(label) ? seenText(one, opts.language) : seen(one)))
+      .map((one = '') => (TEXTS.includes(label) ? seenText(one, language) : seen(one)))
       .filter(Boolean)
       .join('\n');
-    if (value) lines.push(value.includes('\n') ? `${L[label]}${sep}\n${value}` : `${L[label]}${sep}${value}`);
+    if (value) details.push([L[label], value]);
   }
-  lines.push('', `${L.ref} ${ref} · ${L.footer}`);
-  return lines.join('\n');
+  return { title: written(['Twake Calendar', ACTIONS[req.action][language]], language), details, about: ABOUT.map((label) => L[label]) };
+}
+
+export function approvalMessage(req: ApprovalRequest, opts: Pick<ApprovalOptions, 'language' | 'as'>, ref: string): string {
+  const L = LABELS[opts.language];
+  const { title, details } = asShown(req, opts);
+  return [title, ...details.map((detail) => written(detail, opts.language)), '', `${L.ref} ${ref} · ${L.footer}`].join('\n');
 }
 
 /** "Bob DURAND <bob@example.com>": a name that could pass for another address, or for several, is between quotes. */
@@ -161,8 +169,9 @@ export class Approver {
    * when nothing must be written.
    */
   async gate(req: ApprovalRequest): Promise<ToolResult | null> {
+    const shown = asShown(req, this.opts);
     // a call approved in a batch whose text did not change goes through; approve_batch describing it stops here
-    if (batchHook(() => approvalMessage(req, this.opts, BATCH_REF)) === 'approved') return null;
+    if (batchHook(() => ({ ...shown, text: approvalMessage(req, this.opts, BATCH_REF) })) === 'approved') return null;
     if (this.opts.mode === 'client') return null;
     if (!this.server.getClientCapabilities()?.elicitation) {
       return {
@@ -177,39 +186,32 @@ export class Approver {
         isError: true,
       };
     }
-    const ref = randomBytes(3).toString('hex');
-    let action = 'cancel';
-    try {
-      const res = await this.server.elicitInput(
-        { mode: 'form', message: approvalMessage(req, this.opts, ref), requestedSchema: { type: 'object', properties: {} } },
-        { timeout: this.opts.timeoutMs },
-      );
-      action = res.action;
-    } catch {
-      action = 'cancel';
-    }
-    if (action === 'accept') return null;
+    const question = cutsRequests(this.server.getClientVersion())
+      ? inFields(shown, this.opts.language)
+      : plainQuestion(approvalMessage(req, this.opts, randomBytes(3).toString('hex')));
+    asking();
+    const answer = await this.ask(question);
+    if (saysYes(answer, question)) return null;
     return {
       content: [
         {
           type: 'text',
           text:
-            action === 'decline'
-              ? 'Not done: the user refused this action, nothing was changed. Do not retry unless they ask again.'
-              : 'Not done: no answer to the approval request (dismissed, timed out or nobody available), nothing was changed. Do not retry on your own.',
+            answer.action === 'cancel'
+              ? 'Not done: no answer to the approval request (dismissed, timed out or nobody available), nothing was changed. Do not retry on your own.'
+              : 'Not done: the user refused this action, nothing was changed. Do not retry unless they ask again.',
         },
       ],
     };
   }
 
-  /** The batch question (approve_batch): accepted or not, with the same request and timeout as gate. */
-  async confirmText(message: string): Promise<boolean> {
-    if (this.opts.mode === 'client' || !this.server.getClientCapabilities()?.elicitation) return false;
+  /** Puts a question to the user, one action or a batch: a request that fails, or that nobody answers, is a cancel. */
+  async ask(question: Question): Promise<Answer> {
     try {
-      const res = await this.server.elicitInput({ mode: 'form', message, requestedSchema: { type: 'object', properties: {} } }, { timeout: this.opts.timeoutMs });
-      return res.action === 'accept';
+      const { action, content } = await this.server.elicitInput({ mode: 'form', ...question }, { timeout: this.opts.timeoutMs });
+      return { action, content };
     } catch {
-      return false;
+      return { action: 'cancel' };
     }
   }
 }

@@ -42,7 +42,7 @@ export function registerUpdateEventTool(
 ): void {
   server.tool(
     'update_event',
-    'Update an existing calendar event by UID. Modifies only the specified fields while preserving all other properties (alarms, attendees, custom fields). For recurring events, you can modify a single occurrence by specifying instanceDate. IMPORTANT: For recurring events, ask the user "Do you want to update this occurrence only, or all events in the series?" before proceeding. Confirm with the user before proceeding. Show the user what will change and ask them to confirm before updating.',
+    'Update an existing calendar event by UID. Modifies only the specified fields while preserving all other properties (alarms, attendees, custom fields). For recurring events, you can modify a single occurrence by specifying instanceDate. IMPORTANT: For recurring events, when the user has not said which, ask "Do you want to update this occurrence only, or all events in the series?" before proceeding. Do not ask the user to confirm: they are shown the exact change and approve it before it is made.',
     {
       uid: z.string().describe('The UID of the event to update. Use search_events or get_todays_schedule to find event UIDs.'),
       title: z.string().optional().describe('New event title/summary'),

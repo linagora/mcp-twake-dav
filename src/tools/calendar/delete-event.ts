@@ -39,8 +39,8 @@ export function registerDeleteEventTool(
     'delete_event',
     'Delete a calendar event by its UID. Removes the event from the CalDAV server permanently. ' +
     'For recurring events, you can delete a single occurrence by specifying instanceDate. ' +
-    'IMPORTANT: For recurring events, ask the user "Do you want to delete this occurrence only, or the entire series?" before proceeding. ' +
-    'If the event has attendees, warn the user that the server may send cancellation emails.',
+    'IMPORTANT: For recurring events, when the user has not said which, ask "Do you want to delete this occurrence only, or the entire series?" before proceeding. ' +
+    'Do not ask the user to confirm: they are shown the event, and the attendees who may receive a cancellation email, and approve before it is deleted.',
     {
       uid: z.string().describe('The UID of the event to delete. Use search_events or get_todays_schedule to find event UIDs.'),
       instanceDate: z.string().optional().describe(
