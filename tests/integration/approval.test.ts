@@ -30,6 +30,9 @@ const contact = {
 
 interface Setup {
   answer?: 'accept' | 'decline' | 'cancel';
+  /** the fields the user turns to no, by their title */
+  no?: string[];
+  client?: string;
   elicitation?: boolean;
   approval?: 'elicit' | 'client';
   /** what differs in the event, the invitation or the contact of the account */
@@ -41,6 +44,7 @@ interface Setup {
 function setup(opts: Setup = {}) {
   const writes: string[] = [];
   const prompts: string[] = [];
+  const fields: [title: string, line?: string][][] = [];
   const calendarService = {
     listCalendars: async () => [],
     findEventByUid: async () => ({ ...event, ...opts.event }),
@@ -68,12 +72,14 @@ function setup(opts: Setup = {}) {
     DAV_APPROVAL_TIMEOUT_MS: 2000,
     USER_LANGUAGE: 'fr',
   });
-  const client = new Client({ name: 't', version: '0' }, { capabilities: opts.elicitation === false ? {} : { elicitation: { form: {} } } });
+  const client = new Client({ name: opts.client ?? 't', version: '0' }, { capabilities: opts.elicitation === false ? {} : { elicitation: { form: {} } } });
   if (opts.elicitation !== false) {
     client.setRequestHandler(ElicitRequestSchema, async (req) => {
+      const properties = Object.entries((req.params as { requestedSchema: { properties: Record<string, { title: string; description?: string }> } }).requestedSchema.properties);
       prompts.push(req.params.message);
+      fields.push(properties.map(([, { title, description }]) => [title, description?.replaceAll('\u00a0', ' ')]));
       const action = opts.answer ?? 'accept';
-      return action === 'accept' ? { action, content: {} } : { action };
+      return action === 'accept' ? { action, content: Object.fromEntries(properties.map(([name, { title }]) => [name, !opts.no?.includes(title)])) } : { action };
     });
   }
   const ready = (async () => {
@@ -86,7 +92,7 @@ function setup(opts: Setup = {}) {
     const r = await client.callTool({ name, arguments: args });
     return { isError: Boolean(r.isError), text: (r.content as { text: string }[])[0].text };
   };
-  return { call, writes, prompts };
+  return { call, writes, prompts, fields };
 }
 
 const WRITES: [string, Record<string, unknown>, string][] = [
@@ -193,6 +199,50 @@ describe('prior approval of writes', () => {
     await t.call('list_calendars', {});
     await t.call('list_addressbooks', {});
     expect(t.prompts).toEqual([]);
+  });
+
+  describe('in Claude Code, which shows four lines of a request and one of each field', () => {
+    const client = 'claude-code';
+    const head = (prompt: string) => prompt.replaceAll('\u00a0', ' ').split('\n');
+
+    it.each(WRITES)('%s is asked on lines shown whole, and writes only if none is turned to no', async (tool, args, write) => {
+      const ok = setup({ client });
+      const r = await ok.call(tool, args);
+      expect(r.isError, r.text).toBe(false);
+      expect(ok.writes).toEqual([write]);
+      expect(ok.prompts).toHaveLength(1);
+      const lines = head(ok.prompts[0]);
+      expect(lines.slice(0, 2)).toEqual([expect.stringMatching(/^Twake Calendar : ./), 'En tant que : Alice MARTIN (votre compte)']);
+      expect(lines.length).toBeLessThanOrEqual(4);
+      for (const line of lines) expect(line.length).toBeLessThanOrEqual(96);
+      for (const [title, line] of ok.fields[0]) {
+        expect(line!.length).toBeLessThanOrEqual(74);
+        const no = setup({ client, no: [title] });
+        expect((await no.call(tool, args)).text).toMatch(/^Not done: the user refused this action/);
+        expect(no.writes).toEqual([]);
+      }
+    });
+
+    it('shows all of an event, its description and who is invited included', async () => {
+      const t = setup({ client });
+      await t.call('create_event', { ...WRITES[0][1], location: 'Salle 2', description: `Ordre du jour :\n${'- budget de la direction\n'.repeat(4)}- divers` });
+      expect(head(t.prompts[0])).toEqual(['Twake Calendar : Créer un événement', 'En tant que : Alice MARTIN (votre compte)', 'Agenda : Perso', 'Titre : Point budget']);
+      expect(t.fields[0]).toEqual([
+        ['Quand', '2026-11-05 14:00 → 15:00 (Europe/Paris)'],
+        ['Lieu', 'Salle 2'],
+        ['Description 1/3', 'Ordre du jour : ↵ - budget de la direction ↵'],
+        ['Description 2/3', '- budget de la direction ↵ - budget de la direction ↵'],
+        ['Description 3/3', '- budget de la direction ↵ - divers'],
+        ['Invités 1/2', 'Bob DURAND <bob.durand@example.com> (ils reçoivent une invitation envoyée'],
+        ['Invités 2/2', 'en votre nom)'],
+      ]);
+    });
+
+    it('says no answer is none', async () => {
+      const t = setup({ client, answer: 'cancel' });
+      expect((await t.call('delete_contact', { uid: 'c-1' })).text).toMatch(/^Not done: no answer/);
+      expect(t.writes).toEqual([]);
+    });
   });
 });
 
