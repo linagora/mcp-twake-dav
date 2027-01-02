@@ -40,7 +40,7 @@ Used together, they let one assistant prepare a meeting from the invitation, the
 - **Reminders and invitations**: add or remove reminders, list pending invitations and answer them.
 - **Contacts**: find an email address or a phone number, create and update contact cards.
 - **Your calendars, not your colleagues'**: without a calendar name, the query tools read your main calendar, the one the server names as yours. `list_calendars` groups the calendars by access rights (yours, shared with write access, read-only) and the query tools take a group, so an assistant can read every calendar you own with `calendar: "mine"`, or by default with `DAV_DEFAULT_CALENDAR=mine` (see [Your calendars and the ones shared with you](#your-calendars-and-the-ones-shared-with-you)). With `DAV_CALENDARS=mine`, it reads nothing else (see [Only your calendars](#only-your-calendars)).
-- **One approval for a series of writes**: before several writes (several events, several contacts), the assistant can ask you once for the exact list with `approve_batch`. Each listed call then runs without another question, once, within 15 minutes, in the session that approved it; anything else, or anything changed since, asks as usual (see [Approving a series of writes at once](#approving-a-series-of-writes-at-once)).
+- **One approval for a series of writes**: for three writes or more (several events, several contacts), the assistant asks you once for the exact list with `approve_batch`. Each approved call then runs without another question, once, within 15 minutes, in the session that approved it; anything else, or anything changed since, asks as usual (see [Approving a series of writes at once](#approving-a-series-of-writes-at-once)).
 - **From the command line**: `npx mcp-twake-dav call <tool>` and `npx mcp-twake-dav tools` run every tool from a terminal or a script, with the server's configuration. A write you type in a terminal is approved without a question (`--i` asks first); a write started by an agent is refused, since agents write through their MCP tools, which ask you; without a terminal (cron), a write needs `--yes --as <name>`, for a name you allowed once in a terminal (see [From the command line](#from-the-command-line)).
 - **Sovereignty**: the server runs next to your assistant and talks directly to your calendar server. Pair it with a self-hosted or European AI model to keep the whole chain under your control.
 
@@ -161,6 +161,7 @@ Ref. 3f9a1c · Accept to do it now, refuse to cancel.
 ```
 
 - The prompt shows the dates as the server understood them, the event being changed, the attendees who will receive an e-mail, and the contact's current values.
+- Claude Code shows four lines of a request and hides the rest. It gets the same request as a form: the first lines say what is done, and each line that follows is a field already at *yes*, so that you can read everything, in a window of 110 columns or more. Turn one to *no* to refuse the action; to accept it as it is, press ↑ twice from the first field, then Enter.
 - The server writes only on *accept*. A refusal, a dismissal, a timeout (`DAV_APPROVAL_TIMEOUT_MS`, 10 minutes) or an error writes nothing, and the tool tells the assistant not to retry.
 - A client without elicitation support gets an error and nothing is written. Set `DAV_APPROVAL=client` only if your MCP client asks you to confirm every write tool itself.
 - `USER_LANGUAGE=fr` writes the prompts in French.
@@ -309,7 +310,27 @@ npx mcp-twake-dav call create_event --json @event.json
 
 ## Approving a series of writes at once
 
-Before a series of writes (several events, several contacts), an agent can ask you once for the whole list with `approve_batch`: you see every action, numbered, in one approval. Each call that then carries the `batchId` and matches a listed action exactly runs without another question, once, within 15 minutes. A call that is not in the list, or whose target changed since you approved, asks as usual. A batch approves exactly what each action's approval text shows; it belongs to the session that approved it, and is forgotten when that session ends. With `DAV_APPROVAL=client`, there is no batch.
+For three writes or more (several events, several contacts), an agent asks you once for the whole list with `approve_batch`: what they all share comes first, then what each one does. In Claude Code, each action has its own *yes* or *no*: you can refuse some of them and approve the others.
+
+```
+Twake Calendar: Create an event (3 times)
+As: Jane DOE (your account)
+Calendar: Personal
+Each one runs only as listed, once, within 15 minutes.
+❯ 1. Budget review:  Yes
+                     When: 2026-11-05 14:00 → 15:00 (Europe/Paris)
+  1. 2/2:            Yes
+                     │ Invited: bob.durand@example.com (invitation sent in your name)
+  2. Code review:    Yes
+                     When: 2026-11-06 10:00 → 11:00 (Europe/Paris)
+  3. Team lunch:     No
+                     When: 2026-11-06 12:30 → 14:00 (Europe/Paris) │ Location: Room 2
+```
+
+- Each call that then carries the `batchId` and matches an approved action exactly runs without another question, once, within 15 minutes. A call that is not in the list, or whose own approval text changed since you approved, asks as usual.
+- An action too long to be read in a list (over 1,800 characters of its own) is left out, and asks on its own. A list holds 50 actions, or 12,000 characters: the agent asks again for the rest.
+- A list with an action that cannot be done (a wrong argument, an event that no longer exists) is refused before you are asked, and the agent told why.
+- A batch belongs to the session that approved it, and is forgotten when that session ends. With `DAV_APPROVAL=client`, there is no batch.
 
 ## Recommended safe configuration
 
