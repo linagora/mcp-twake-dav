@@ -12,7 +12,7 @@ import type { CalendarService } from './caldav/calendar-service.js';
 import type { AddressBookService } from './caldav/addressbook-service.js';
 import { registerAllTools } from './tools/index.js';
 import { z } from 'zod';
-import { installBatch } from './batch/index.js';
+import { BATCH_INSTRUCTIONS, installBatch } from './batch/index.js';
 import { approverFor, WRITE_TOOLS } from './approval.js';
 
 /**
@@ -44,10 +44,11 @@ export function createServer(
   },
 ): McpServer {
   // Initialize MCP server
-  const server = new McpServer({
-    name: 'mcp-twake-dav',
-    version: VERSION,
-  });
+  const server = new McpServer(
+    { name: 'mcp-twake-dav', version: VERSION },
+    // no list to approve when the client makes the approvals
+    config?.DAV_APPROVAL === 'client' ? {} : { instructions: BATCH_INSTRUCTIONS },
+  );
 
   // approve_batch, and batchId on every write tool: installed before the tools are registered (spec §5)
   installBatch(server, {
