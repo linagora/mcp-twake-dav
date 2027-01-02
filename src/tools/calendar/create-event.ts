@@ -10,7 +10,7 @@ import type { Logger } from 'pino';
 import type { CalendarService } from '../../caldav/calendar-service.js';
 import { ConflictError } from '../../errors.js';
 import { buildICalString } from '../../transformers/event-builder.js';
-import { approverFor } from '../../approval.js';
+import { approverFor, person } from '../../approval.js';
 import { endProblem, readEventDate } from './user-dates.js';
 import { readRule } from './user-rule.js';
 import { defaultCalendarText } from './utils.js';
@@ -193,7 +193,7 @@ export function registerCreateEventTool(
             ['location', params.location],
             ['description', params.description],
             ['recurrence', recurrence],
-            ['attendees', approver.notified(attendees.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)), 'invitation_sent')],
+            ['attendees', approver.notified(attendees.map(person), 'invitation_sent')],
           ],
         });
         if (refused) return refused;
