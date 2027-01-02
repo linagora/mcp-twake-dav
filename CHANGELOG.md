@@ -4,6 +4,8 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+## [5.2.7] - 2027-01-02
+
 ### Security
 
 - A title, a name or a place stays on its line in an approval request, and a name that could pass for another address, or for several, is between quotes. They may come from someone else, in an invitation or a contact, who could add lines to the request, such as a second `Organizer:`.
