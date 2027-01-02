@@ -116,7 +116,7 @@ describe('approve_batch', () => {
         'En tant que : Alice MARTIN (votre compte)',
         'Agenda : Perso',
         'Quand : 2026-11-05 14:00 → 15:00 (Europe/Paris)',
-        'Invités : Bob DURAND <bob.durand@example.com> (ils reçoivent une invitation envoyée en votre nom)',
+        'Invités : Bob DURAND <bob.durand@example.com> (invitation envoyée en votre nom)',
         '',
         '[1/2] Titre : Point budget',
         '[2/2] Titre : Point budget 2',
