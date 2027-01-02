@@ -219,7 +219,7 @@ describe('one occurrence of a series', () => {
     ['2026-12-29 10:00', TIMES, { title: 'Moved', ...NEW_START, location: 'Room 2' },
       'title → Moved\nstart → 2026-12-30 15:00\nend → 2026-12-30 16:00\nlocation → Room 2', 'title: "Moved", start: 2026-12-30 15:00, end: 2026-12-30 16:00, location: "Room 2"'],
     ['2026-12-29', TWO_DAYS, { start: '2026-12-30', description: 'Agenda' },
-      'start → 2026-12-30\nend → 2026-12-31\ndescription → Agenda', 'start: 2026-12-30, end: 2026-12-31, description: "Agenda"'],
+      'start → 2026-12-30\nend → 2026-12-31\nNew description: Agenda', 'start: 2026-12-30, end: 2026-12-31, description: "Agenda"'],
   ])('update_event tells what changes in the occurrence of %s, on the clock of the user', async (start, times, changes, asked, answered) => {
     const { changeOn } = await open(calendar(PARIS, vevent(...times, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Point', 'ATTENDEE;CN=Bob:mailto:bob@example.com')));
     const { text } = await changeOn(start, changes);

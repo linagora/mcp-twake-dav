@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { BATCH_REF, batchHook } from './batch/index.js';
+import { seen, seenText } from './seen.js';
 import { inclusiveEnd } from './tools/calendar/whole-days.js';
 
 export type ApprovalMode = 'elicit' | 'client';
@@ -32,19 +33,19 @@ const LABELS = {
     as: 'As', calendar: 'Calendar', addressbook: 'Address book', event: 'Event', title: 'Title', when: 'When', location: 'Location',
     description: 'Description', recurrence: 'Repeats', attendees: 'Invited', notified: 'Notified', reminder: 'Reminder', answer: 'Answer',
     organizer: 'Organizer', contact: 'Contact', name: 'Name', email: 'Email', phone: 'Phone', organization: 'Organization', changes: 'Changes',
-    occurrence: 'Occurrence', all_day: 'all day', account: 'your account', ref: 'Ref.', footer: 'Accept to do it now, refuse to cancel.',
+    new_description: 'New description', occurrence: 'Occurrence', all_day: 'all day', account: 'your account', ref: 'Ref.', footer: 'Accept to do it now, refuse to cancel.',
     invitation_sent: 'they receive an invitation sent in your name', update_sent: 'the server may send them the change',
     cancel_sent: 'the server may send them a cancellation', reply_sent: 'the organizer receives your answer',
-    accepted: 'accept', declined: 'decline', tentative: 'maybe', all: 'all',
+    accepted: 'accept', declined: 'decline', tentative: 'maybe', all: 'all', empty: '(empty)',
   },
   fr: {
     as: 'En tant que', calendar: 'Agenda', addressbook: "Carnet d'adresses", event: 'Événement', title: 'Titre', when: 'Quand', location: 'Lieu',
     description: 'Description', recurrence: 'Récurrence', attendees: 'Invités', notified: 'Prévenus', reminder: 'Rappel', answer: 'Réponse',
     organizer: 'Organisateur', contact: 'Contact', name: 'Nom', email: 'E-mail', phone: 'Téléphone', organization: 'Organisation', changes: 'Changements',
-    occurrence: 'Occurrence', all_day: 'journée entière', account: 'votre compte', ref: 'Réf.', footer: 'Acceptez pour le faire maintenant, refusez pour annuler.',
+    new_description: 'Nouvelle description', occurrence: 'Occurrence', all_day: 'journée entière', account: 'votre compte', ref: 'Réf.', footer: 'Acceptez pour le faire maintenant, refusez pour annuler.',
     invitation_sent: 'ils reçoivent une invitation envoyée en votre nom', update_sent: 'le serveur peut leur envoyer la modification',
     cancel_sent: 'le serveur peut leur envoyer une annulation', reply_sent: "l'organisateur reçoit votre réponse",
-    accepted: 'accepter', declined: 'refuser', tentative: 'peut-être', all: 'tous',
+    accepted: 'accepter', declined: 'refuser', tentative: 'peut-être', all: 'tous', empty: '(vide)',
   },
 } as const;
 
@@ -64,10 +65,13 @@ export const WRITE_TOOLS = [
 ] as const;
 export type Label = keyof (typeof LABELS)['en'];
 
+/** The details with lines of their own. Any other value has one: a title or a name may come from anyone, who would add lines to the request. */
+const TEXTS: readonly Label[] = ['description', 'new_description'];
+
 export interface ApprovalRequest {
   action: Action;
-  /** [label key, value]; undefined or empty values are left out. */
-  details: [Label, string | undefined][];
+  /** A label key, then its value, or several, one a line; undefined or empty values are left out. */
+  details: [Label, string | (string | undefined)[] | undefined][];
 }
 
 export interface ApprovalOptions {
@@ -86,13 +90,21 @@ export function approvalMessage(req: ApprovalRequest, opts: Pick<ApprovalOptions
   const sep = opts.language === 'fr' ? ' : ' : ': ';
   const lines = [`Twake Calendar${sep}${ACTIONS[req.action][opts.language]}`];
   if (opts.as) lines.push(`${L.as}${sep}${opts.as} (${L.account})`);
-  for (const [label, value] of req.details) {
-    if (value === undefined || value === '') continue;
-    lines.push(value.includes('\n') ? `${L[label]}${sep}\n${value}` : `${L[label]}${sep}${value}`);
+  for (const [label, given] of req.details) {
+    const value = [given]
+      .flat()
+      .map((one = '') => (TEXTS.includes(label) ? seenText(one, opts.language) : seen(one)))
+      .filter(Boolean)
+      .join('\n');
+    if (value) lines.push(value.includes('\n') ? `${L[label]}${sep}\n${value}` : `${L[label]}${sep}${value}`);
   }
   lines.push('', `${L.ref} ${ref} · ${L.footer}`);
   return lines.join('\n');
 }
+
+/** "Bob DURAND <bob@example.com>": a name that could pass for another address, or for several, is between quotes. */
+export const person = ({ name, email }: { name?: string; email: string }): string =>
+  name ? `${/[<>@,;:"]/.test(name) ? JSON.stringify(name) : name} <${email}>` : email;
 
 export class Approver {
   constructor(
@@ -132,6 +144,11 @@ export class Approver {
   /** One line naming an event: title · when. */
   eventLine(e: { summary: string; startDate: Date; endDate: Date; allDay?: boolean }): string {
     return `${e.summary} · ${this.span(e.startDate, e.endDate, Boolean(e.allDay))}`;
+  }
+
+  /** A text that replaces another: an empty one is said. */
+  newText(text: string | undefined): string | undefined {
+    return text === undefined || text.trim() ? text : this.label('empty');
   }
 
   /** Attendees who will be notified, with the reason. */

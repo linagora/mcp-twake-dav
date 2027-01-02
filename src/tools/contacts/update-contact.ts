@@ -106,7 +106,7 @@ export function registerUpdateContactTool(
               params.email !== undefined ? `email: ${contact.emails[0] ?? ''} → ${params.email}` : undefined,
               params.phone !== undefined ? `phone: ${contact.phones[0] ?? ''} → ${params.phone}` : undefined,
               params.organization !== undefined ? `organization: ${contact.organization ?? ''} → ${params.organization}` : undefined,
-            ].filter(Boolean).join('\n')],
+            ]],
           ],
         });
         if (refused) return refused;

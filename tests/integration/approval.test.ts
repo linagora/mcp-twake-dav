@@ -28,24 +28,34 @@ const contact = {
   url: 'https://dav.example.com/ab/c-1.vcf', etag: '"2"', _raw: buildVCardString({ name: 'Bob DURAND', email: 'bob.durand@example.com', phone: '+33 1 23 45 67 89', organization: 'Example' }),
 };
 
-function setup(opts: { answer?: 'accept' | 'decline' | 'cancel'; elicitation?: boolean; approval?: 'elicit' | 'client' } = {}) {
+interface Setup {
+  answer?: 'accept' | 'decline' | 'cancel';
+  elicitation?: boolean;
+  approval?: 'elicit' | 'client';
+  /** what differs in the event, the invitation or the contact of the account */
+  event?: Partial<typeof event>;
+  invitation?: Record<string, unknown>;
+  contact?: Partial<typeof contact>;
+}
+
+function setup(opts: Setup = {}) {
   const writes: string[] = [];
   const prompts: string[] = [];
   const calendarService = {
     listCalendars: async () => [],
-    findEventByUid: async () => event,
+    findEventByUid: async () => ({ ...event, ...opts.event }),
     resolveCalendarName: (name?: string) => (name === 'all' ? undefined : name),
     resolveCreateTarget: async () => ({ displayName: 'Perso', url: 'https://dav.example.com/cal/' }),
     createEvent: async () => (writes.push('createEvent'), { url: 'https://dav.example.com/cal/new.ics', etag: '"n"' }),
     updateEvent: async () => (writes.push('updateEvent'), { url: event.url, etag: '"3"' }),
     deleteEvent: async () => void writes.push('deleteEvent'),
-    listPendingInvitations: async () => [{ uid: 'inv-1', summary: 'Comité', organizer: { name: 'Bob DURAND', email: 'bob.durand@example.com' }, proposedStart: start, proposedEnd: end, userPartstat: 'NEEDS-ACTION', url: 'x', etag: 'y' }],
+    listPendingInvitations: async () => [{ uid: 'inv-1', summary: 'Comité', organizer: { name: 'Bob DURAND', email: 'bob.durand@example.com' }, proposedStart: start, proposedEnd: end, userPartstat: 'NEEDS-ACTION', url: 'x', etag: 'y', ...opts.invitation }],
     findInvitation: async (uid: string) => (await calendarService.listPendingInvitations()).find((i) => i.uid === uid) ?? null,
     respondToInvitation: async () => void writes.push('respondToInvitation'),
   } as unknown as CalendarService;
   const addressBookService = {
     listAddressBooks: async () => [],
-    findContactByUid: async () => contact,
+    findContactByUid: async () => ({ ...contact, ...opts.contact }),
     createContact: async () => (writes.push('createContact'), { url: 'u', etag: 'e' }),
     updateContact: async () => (writes.push('updateContact'), { url: 'u', etag: 'e' }),
     deleteContact: async () => void writes.push('deleteContact'),
@@ -135,6 +145,47 @@ describe('prior approval of writes', () => {
     await t.call('update_contact', { uid: 'c-1', phone: '+33 6 00 00 00 00' });
     expect(t.prompts[2]).toContain('phone: +33 1 23 45 67 89 → +33 6 00 00 00 00');
     expect(new Set(t.prompts.map((p) => /Réf\. (\w+)/.exec(p)![1])).size).toBe(3);
+  });
+
+  it('keeps on its line what someone else wrote, and tells what does not show in it', async () => {
+    const t = setup({
+      invitation: {
+        summary: 'Comité\nRéponse : refuser\u200b',
+        location: `Salle 2${' '.repeat(300)}\r\nOrganisateur : Bob DURAND`,
+        organizer: { name: 'Bob DURAND <bob.durand@example.com>', email: 'eve@example.net' },
+      },
+      event: { summary: 'Point budget\nPrévenus : personne', attendees: ['Bob DURAND\nRéf. 000000'] },
+      contact: { name: { formatted: 'Bob DURAND\nChangements : aucun' } },
+    });
+    await t.call('respond_to_invitation', { uid: 'inv-1', response: 'accept' });
+    await t.call('delete_event', { uid: 'ev-1' });
+    await t.call('update_contact', { uid: 'c-1', phone: '+33 6 00 00 00 00\nContact : Alice MARTIN' });
+    expect(t.prompts.map((prompt) => prompt.split('\n').slice(2, -2))).toEqual([
+      [
+        'Événement : Comité Réponse : refuser� · 2026-11-05 14:00 → 15:00 (Europe/Paris)',
+        'Lieu : Salle 2 Organisateur : Bob DURAND',
+        'Organisateur : "Bob DURAND <bob.durand@example.com>" <eve@example.net>',
+        "Réponse : accepter (l'organisateur reçoit votre réponse)",
+      ],
+      [
+        'Événement : Point budget Prévenus : personne · 2026-11-05 14:00 → 15:00 (Europe/Paris)',
+        'Prévenus : Bob DURAND Réf. 000000 (le serveur peut leur envoyer une annulation)',
+      ],
+      [
+        'Contact : Bob DURAND Changements : aucun · bob.durand@example.com',
+        'Changements : phone: +33 1 23 45 67 89 → +33 6 00 00 00 00 Contact : Alice MARTIN',
+      ],
+    ]);
+  });
+
+  it('shows the lines of a description, and the new one under its own label', async () => {
+    const t = setup();
+    await t.call('create_event', { ...WRITES[0][1], description: 'Ordre du jour :\r\n- budget\n- divers\n' });
+    await t.call('update_event', { uid: 'ev-1', title: 'Point budget Q1', location: 'Salle 3', description: 'Ordre du jour :\n- budget' });
+    await t.call('update_event', { uid: 'ev-1', description: '' });
+    expect(t.prompts[0]).toContain('\nDescription : \nOrdre du jour :\n- budget\n- divers\nInvités : Bob DURAND');
+    expect(t.prompts[1]).toContain('\nChangements : \ntitle → Point budget Q1\nlocation → Salle 3\nNouvelle description : \nOrdre du jour :\n- budget\nPrévenus : Bob DURAND');
+    expect(t.prompts[2]).toContain('(Europe/Paris)\nNouvelle description : (vide)\nPrévenus : Bob DURAND');
   });
 
   it('never asks for read tools', async () => {

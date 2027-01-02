@@ -4,6 +4,15 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Security
+
+- A title, a name or a place stays on its line in an approval request, and a name that could pass for another address, or for several, is between quotes. They may come from someone else, in an invitation or a contact, who could add lines to the request, such as a second `Organizer:`.
+- An approval request tells the characters that do not show or that turn the text around them, as `�`, and the long blanks that would push the rest of a text out of sight.
+
+### Changed
+
+- The new description of an event has its own label in the approval request of `update_event`, after the other changes, and the request says when it is empty.
+
 ## [5.2.6] - 2026-12-31
 
 ### Changed
