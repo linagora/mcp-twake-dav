@@ -4,6 +4,8 @@ All notable changes to mcp-twake-dav are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+## [5.3.0] - 2027-01-02
+
 ### Added
 
 - In Claude Code, each action of a list given to `approve_batch` has its own yes or no: some can be refused, and the others approved.
