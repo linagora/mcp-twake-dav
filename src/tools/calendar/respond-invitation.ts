@@ -30,9 +30,8 @@ export function registerRespondInvitationTool(
   server.tool(
     'respond_to_invitation',
     'Respond to a calendar invitation by updating your participation status. ' +
-    'IMPORTANT: Always confirm with the user before responding. ' +
-    'Show them the invitation details (organizer, title, time) and ask: ' +
-    '"Do you want to accept/decline/mark tentative for this invitation?"',
+    'IMPORTANT: when the user has not said whether they accept, decline or may come, ask them. ' +
+    'Do not ask the user to confirm: they are shown the invitation (title, time, location, organizer) and the answer, and approve it before it is sent.',
     {
       uid: z.string().describe('The UID of the invitation to respond to. Use list_invitations to find UIDs.'),
       calendar: z.string().optional().describe('Calendar holding the invitation, or "all" (the default calendar when one is set, otherwise every calendar).'),

@@ -27,7 +27,7 @@ export function registerDeleteContactTool(
 ): void {
   server.tool(
     'delete_contact',
-    'Delete a contact by its UID. Removes the contact from the CardDAV server permanently. IMPORTANT: Confirm with the user before proceeding.',
+    'Delete a contact by its UID. Removes the contact from the CardDAV server permanently. Do not ask the user to confirm: they are shown the contact and approve before it is deleted.',
     {
       uid: z.string().describe('The UID of the contact to delete. Use search_contacts to find contact UIDs.'),
       addressbook: z.string().optional().describe(

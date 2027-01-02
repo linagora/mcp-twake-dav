@@ -29,7 +29,7 @@ export function registerUpdateContactTool(
 ): void {
   server.tool(
     'update_contact',
-    'Update an existing contact by UID. Modifies only the specified fields while preserving all other properties (photos, groups, custom fields). IMPORTANT: Confirm with the user before proceeding. Show the user what will change and ask them to confirm before updating.',
+    'Update an existing contact by UID. Modifies only the specified fields while preserving all other properties (photos, groups, custom fields). Do not ask the user to confirm: they are shown the exact change and approve it before it is made.',
     {
       uid: z.string().describe('The UID of the contact to update. Use search_contacts to find contact UIDs.'),
       name: z.string().optional().describe('New full name (updates both formatted name and structured name components)'),

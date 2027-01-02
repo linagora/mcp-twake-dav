@@ -411,15 +411,25 @@ describe('MCP Tool Registration', () => {
     }
   });
 
-  it('should include confirmation instruction in all write tool descriptions', async () => {
-    const response = await client.listTools();
-    const writeToolNames = ['create_event', 'update_event', 'delete_event', 'create_contact', 'update_contact', 'delete_contact', 'add_alarm', 'remove_alarm', 'respond_to_invitation'];
+  // remove_alarm is left out: its request gives the number of the reminder, which says nothing to the user
+  it.each(['create_event', 'update_event', 'delete_event', 'add_alarm', 'respond_to_invitation', 'create_contact', 'update_contact', 'delete_contact'])(
+    'should have the user asked once by %s: the server shows the write and waits for the approval',
+    async (name) => {
+      const response = await client.listTools();
+      const { description } = response.tools.find((t) => t.name === name)!;
 
-    for (const name of writeToolNames) {
-      const tool = response.tools.find((t) => t.name === name);
-      expect(tool).toBeDefined();
-      expect(tool!.description).toContain('IMPORTANT');
-    }
+      expect(description).toContain('Do not ask the user to confirm: they are shown');
+      expect(description).not.toMatch(/confirm with the user|ask (?:them|the user) to confirm before/i);
+    },
+  );
+
+  it('should have the agent ask what the request cannot tell: an occurrence or the series, the answer to an invitation', async () => {
+    const response = await client.listTools();
+    const description = (name: string) => response.tools.find((t) => t.name === name)!.description;
+
+    expect(description('update_event')).toContain('when the user has not said which, ask "Do you want to update this occurrence only, or all events in the series?"');
+    expect(description('delete_event')).toContain('when the user has not said which, ask "Do you want to delete this occurrence only, or the entire series?"');
+    expect(description('respond_to_invitation')).toContain('when the user has not said whether they accept, decline or may come, ask them');
   });
 
   it('should not have create_event wait for an answer: an agent may run while nobody is there to give it', async () => {

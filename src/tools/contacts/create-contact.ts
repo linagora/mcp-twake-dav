@@ -28,7 +28,7 @@ export function registerCreateContactTool(
 ): void {
   server.tool(
     'create_contact',
-    'Create a new contact. IMPORTANT: Confirm with the user before proceeding. Summarize the contact details (name, email, phone, organization) and ask the user to confirm before creating.',
+    'Create a new contact. Do not ask the user to confirm: they are shown the contact (name, email, phone, organization) and approve it before it is created.',
     {
       name: z.string().describe('Contact full name (e.g., "Jean Dupont")'),
       email: z.string().optional().describe('Email address'),

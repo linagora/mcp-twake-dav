@@ -30,7 +30,7 @@ export function registerAddAlarmTool(
 ): void {
   server.tool(
     'add_alarm',
-    'Add a reminder (VALARM) to an existing calendar event. Supports natural language trigger times (e.g., "15 minutes", "1 hour", "1 day"). IMPORTANT: Confirm the reminder time with the user before proceeding.',
+    'Add a reminder (VALARM) to an existing calendar event. Supports natural language trigger times (e.g., "15 minutes", "1 hour", "1 day"). When the user has not said how long before, ask them. Do not ask the user to confirm: they are shown the event and the reminder, and approve it before it is added.',
     {
       uid: z.string().describe('The UID of the event to add a reminder to. Use search_events to find event UIDs.'),
       trigger: z.string().describe('When to trigger the reminder before the event. Supports natural language (e.g., "15 minutes", "1 hour", "1 day", "15m", "1h", "1d") or iCalendar duration format ("-PT15M").'),
